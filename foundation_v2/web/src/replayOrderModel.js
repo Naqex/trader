@@ -140,9 +140,13 @@ export function positionSetupFromShape(shape, { tickSize, quotes, conditionalOrd
   const entry = roundTick(entryRaw)
   const rawStop = stopTicks > 0 ? roundTick(entry + (side === 'BUY' ? -1 : 1) * stopTicks * tick) : null
   const rawTake = profitTicks > 0 ? roundTick(entry + (side === 'BUY' ? 1 : -1) * profitTicks * tick) : null
-  const marketQuote = finiteNumber(side === 'BUY' ? quotes?.ask : quotes?.bid)
+  const bid = finiteNumber(quotes?.bid), ask = finiteNumber(quotes?.ask)
+  const marketQuote = finiteNumber(side === 'BUY' ? ask : bid)
+  // The chart renders mid/close while Buy fills at Ask and Sell at Bid.
+  // Treat an entry placed inside [bid, ask] (e.g. snapped onto close) as Market.
+  const insideSpread = bid > 0 && ask > 0 && entry >= bid - tick * 0.5 && entry <= ask + tick * 0.5
   let orderType = 'market'
-  if (conditionalOrders && marketQuote > 0 && Math.abs(entry - marketQuote) > tick * 0.5) {
+  if (conditionalOrders && marketQuote > 0 && !insideSpread && Math.abs(entry - marketQuote) > tick * 0.5) {
     orderType = side === 'BUY' ? (entry < marketQuote ? 'limit' : 'stop') : (entry > marketQuote ? 'limit' : 'stop')
   }
   const reference = orderType === 'market' ? marketQuote : entry

@@ -148,5 +148,11 @@ test('TradingView long/short position drawing maps entry, stopLevel and profitLe
     positionSetupFromShape(longShape, { tickSize: '0.00001', quotes: { bid: 1.2731, ask: 1.27312 }, conditionalOrders: false }),
     { side: 'BUY', orderType: 'market', entryPrice: '', stopLoss: '1.27142', takeProfit: '1.27652', source: 'long_position', drawnEntry: 1.27312 },
   )
+  // Entry snapped onto mid/close inside [bid, ask] resolves to Market rather than Limit.
+  const midSnap = { name: 'long_position', points: [{ price: 1.25191 }], properties: { stopLevel: 102, profitLevel: 151 } }
+  assert.deepEqual(
+    positionSetupFromShape(midSnap, { tickSize: '0.00001', quotes: { bid: 1.25189, ask: 1.25193 }, conditionalOrders: true }),
+    { side: 'BUY', orderType: 'market', entryPrice: '', stopLoss: '1.25089', takeProfit: '1.25342', source: 'long_position', drawnEntry: 1.25191 },
+  )
   assert.equal(positionSetupFromShape({ name: 'trend_line', points: [{ price: 1.2 }] }, { tickSize: '0.00001' }), null)
 })
