@@ -3,7 +3,7 @@ import { currencyLabel } from './moneyFormat.js'
 import { useEffect, useRef, useState } from 'react'
 import { useTestingLocale } from './testingLocale.jsx'
 import { DEFAULT_COST_MODEL, RiskPreview, validateDraft } from './TradeWorkspace.jsx'
-import { finiteNumber, marketQuotes, orderDraft, protectionReference, replayAtCutoff, replayOrderPreview, validateEntry } from './replayOrderModel.js'
+import { finiteNumber, marketQuotes, orderDraft, positionSetupFromShape, protectionReference, replayAtCutoff, replayOrderPreview, validateEntry } from './replayOrderModel.js'
 import { useReplayTickOptions } from './useReplayTickOptions.js'
 import FxSelect from './FxSelect.jsx'
 import OrderEntryFields from './OrderEntryFields.jsx'
@@ -225,7 +225,28 @@ export function useChartOrder({ workspace, replay, dataset, ready, blocked, clos
     target_id: execution.position?.position_id || execution.pending_market_order.operation_id,
     ...(typeof quantity === 'string' ? { quantity } : {}),
   })
-  return { clearNotice: () => setNotice(null), resetDraft: () => setDraft(orderDraft(replay, instrument)), draft, setDraft, execution, account, assetStates, instrument, costs, active, reference, disabled, pending, pendingOrder: pendingOrder?.context === context ? pendingOrder : null, notice, quickTrade, close, canClose: ready && !closeBlocked && !pending, startingBalance, configuredBalance: replay?.payload?.starting_balance, configuredCurrency: replay?.payload?.starting_balance_ccy, setStartingBalance, spread, setSpread, tick, canInitialize, canPreviewProtection, initialize, save, changePrice, reportError, chooseSide, chooseType, conditionalOrders: replay?.execution_capabilities?.conditional_orders === true, partialTakeProfit: replay?.execution_capabilities?.partial_take_profit === true, executionConfig }
+  const applyPositionSetup = setup => {
+    if (!setup || active || disabled) return false
+    setDraft(current => ({
+      ...current,
+      side: setup.side,
+      orderType: setup.orderType,
+      ...(setup.orderType !== 'market' ? { entryPrice: setup.entryPrice } : {}),
+      stopLoss: setup.stopLoss,
+      takeProfit: setup.takeProfit,
+      takeProfits: [],
+      protectionEnabled: { stopLoss: Boolean(setup.stopLoss), takeProfit: Boolean(setup.takeProfit) },
+    }))
+    setNotice({ kind: 'ok', text: setup.side === 'SELL' ? 'Đã lấy từ thế giá SELL trên biểu đồ' : 'Đã lấy từ thế giá BUY trên biểu đồ' })
+    return true
+  }
+  const resetDraft = (shape = null) => {
+    const setup = !active && shape ? positionSetupFromShape(shape, { tickSize: instrument?.tick_size, quotes, conditionalOrders: replay?.execution_capabilities?.conditional_orders === true }) : null
+    if (setup) { applyPositionSetup(setup); return setup }
+    setDraft(orderDraft(replay, instrument))
+    return null
+  }
+  return { clearNotice: () => setNotice(null), resetDraft, applyPositionSetup, draft, setDraft, execution, account, assetStates, instrument, costs, active, reference, disabled, pending, pendingOrder: pendingOrder?.context === context ? pendingOrder : null, notice, quickTrade, close, canClose: ready && !closeBlocked && !pending, startingBalance, configuredBalance: replay?.payload?.starting_balance, configuredCurrency: replay?.payload?.starting_balance_ccy, setStartingBalance, spread, setSpread, tick, canInitialize, canPreviewProtection, initialize, save, changePrice, reportError, chooseSide, chooseType, conditionalOrders: replay?.execution_capabilities?.conditional_orders === true, partialTakeProfit: replay?.execution_capabilities?.partial_take_profit === true, executionConfig }
 }
 
 function ProtectionRiskSizing({ order, entry }) {
@@ -352,7 +373,7 @@ function LegacyOrderForm({ order, blockedReason, onClose, onJournal }) {
     {!active && <div className="legacy-protection-row is-unavailable" data-tooltip={t('Chưa hỗ trợ tự dời SL về hòa vốn')}><label><input type="checkbox" role="switch" disabled />Auto Break-even</label><small>{t('Sắp có')}</small></div>}
     {!active && <><label>{t('Chiến lược')}<FxSelect className="is-field" label="Chiến lược" value="session" disabled options={[{ value: 'session', label: t('Mặc định của phiên') }]} /></label><button type="button" className="legacy-strategy-create" disabled>{t('+ Tạo chiến lược mới')}</button></>}
     {blockedReason && <p role="status">{t(blockedReason)}</p>}
-    {order.notice && <p role={order.notice.kind === 'error' ? 'alert' : 'status'}>{order.notice.title ? <><strong>{t(order.notice.title)}</strong> {t(order.notice.message, order.notice.values)}</> : t(order.notice.text)}</p>}
+    {order.notice && <p role={order.notice.kind === 'error' ? 'alert' : 'status'}>{order.notice.title ? <><strong>{t(order.notice.title)}</strong> {t(order.notice.message, order.notice.values)}</> : t(order.notice.text, order.notice.values)}</p>}
     <footer>{!active && <label><input type="checkbox" checked={journal} onChange={event => setJournal(event.target.checked)} />{t('Mở nhật ký sau khi đặt lệnh')}</label>}<button type="button" onClick={onClose}>{t('Hủy')}</button><button type="submit" className="legacy-order-save" disabled={disabled || !changed}>{t(order.pending ? 'Đang lưu…' : active ? 'Confirm' : !changed ? 'Không có thay đổi' : 'Save')}</button></footer>
   </form></>
 }

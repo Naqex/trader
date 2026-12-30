@@ -60,14 +60,14 @@ export function replayPlaybackPrefsKey(workspace) {
 export function readReplayPlaybackPrefs(storage, workspace) {
   try {
     const raw = JSON.parse(storage?.getItem(replayPlaybackPrefsKey(workspace)) || 'null')
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { speed: '1', interval: null, sync: false, chartInterval: null }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { speed: '1', interval: null, sync: true, chartInterval: null }
     const speedNum = Number(raw.speed)
     const speed = Number.isFinite(speedNum) && speedNum >= 0.5 && speedNum <= 16 ? String(raw.speed) : '1'
     const interval = typeof raw.interval === 'string' && REPLAY_INTERVALS.includes(raw.interval) ? raw.interval : null
     const chartInterval = typeof raw.chartInterval === 'string' && raw.chartInterval.length > 0 && raw.chartInterval.length <= 16 ? raw.chartInterval : null
-    return { speed, interval, sync: Boolean(raw.sync), chartInterval }
+    return { speed, interval, sync: typeof raw.sync === 'boolean' ? raw.sync : true, chartInterval }
   } catch {
-    return { speed: '1', interval: null, sync: false, chartInterval: null }
+    return { speed: '1', interval: null, sync: true, chartInterval: null }
   }
 }
 

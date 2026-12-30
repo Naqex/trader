@@ -150,9 +150,9 @@ test('workspace settings adapter persists favorites and toolbar positions while 
 
 test('replay playback preferences persist speed, interval, sync and chartInterval with safe validation', () => {
   const map = new Map(), storage = { getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, value) }
-  assert.deepEqual(readReplayPlaybackPrefs(storage, 'tenant-a'), { speed: '1', interval: null, sync: false, chartInterval: null })
-  writeReplayPlaybackPrefs(storage, 'tenant-a', { speed: '4', interval: '60', sync: true, chartInterval: '15' })
-  assert.deepEqual(readReplayPlaybackPrefs(storage, 'tenant-a'), { speed: '4', interval: '60', sync: true, chartInterval: '15' })
+  assert.deepEqual(readReplayPlaybackPrefs(storage, 'tenant-a'), { speed: '1', interval: null, sync: true, chartInterval: null })
+  writeReplayPlaybackPrefs(storage, 'tenant-a', { speed: '4', interval: '60', sync: false, chartInterval: '15' })
+  assert.deepEqual(readReplayPlaybackPrefs(storage, 'tenant-a'), { speed: '4', interval: '60', sync: false, chartInterval: '15' })
   writeReplayPlaybackPrefs(storage, 'tenant-a', { speed: '999', interval: 'INVALID' })
-  assert.deepEqual(readReplayPlaybackPrefs(storage, 'tenant-a'), { speed: '1', interval: null, sync: true, chartInterval: '15' })
+  assert.deepEqual(readReplayPlaybackPrefs(storage, 'tenant-a'), { speed: '1', interval: null, sync: false, chartInterval: '15' })
 })

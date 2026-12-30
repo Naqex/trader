@@ -339,6 +339,17 @@ export default function TradingViewReplayChart(props) {
           setType: value => { if (!cancelled) { latest.current.onOrderDragStart(); chart.setChartType(value) } },
           action: value => { if (!cancelled) { latest.current.onOrderDragStart(); chart.executeActionById(value) } },
           objects: () => cancelled ? [] : [...chart.getAllStudies().map(item => ({ ...item, kind:'study', visible:chart.getStudyById(item.id).isVisible() })), ...chart.getAllShapes().filter(item => !importedShapes.includes(item.id)).map(item => ({ ...item, kind:'shape', visible:chart.getShapeById(item.id).getProperties().visible !== false }))],
+          positionSetup: () => {
+            if (cancelled) return null
+            try {
+              const candidates = chart.getAllShapes().filter(item => !importedShapes.includes(item.id) && (item.name === 'long_position' || item.name === 'short_position'))
+              if (!candidates.length) return null
+              const selectedIds = new Set(chart.selection?.().allSources?.() || [])
+              const picked = candidates.find(item => selectedIds.has(item.id)) || candidates.at(-1)
+              const shape = chart.getShapeById(picked.id)
+              return { id: picked.id, name: picked.name, points: shape.getPoints(), properties: shape.getProperties() }
+            } catch { return null }
+          },
           objectAction: (item, action) => {
             if (cancelled) return
             latest.current.onOrderDragStart()

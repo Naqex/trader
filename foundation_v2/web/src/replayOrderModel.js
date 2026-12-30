@@ -124,3 +124,37 @@ export function money(value, currency) {
   if (currency === 'USD') return formatAmount(amount, ' USD')
   try { return new Intl.NumberFormat('vi-VN', { style: 'currency', currency, maximumFractionDigits: 2 }).format(amount) } catch { return '-' }
 }
+
+// Convert TradingView's long_position / short_position drawing into an order draft.
+// TV stores SL/TP distances in integer ticks (stopLevel / profitLevel) relative to points[0].price.
+export function positionSetupFromShape(shape, { tickSize, quotes, conditionalOrders = false } = {}) {
+  const name = shape?.name
+  if (name !== 'long_position' && name !== 'short_position') return null
+  const entryRaw = finiteNumber(shape?.points?.[0]?.price)
+  const stopTicks = finiteNumber(shape?.properties?.stopLevel)
+  const profitTicks = finiteNumber(shape?.properties?.profitLevel)
+  const tick = finiteNumber(tickSize)
+  if (!(entryRaw > 0) || !(tick > 0)) return null
+  const roundTick = value => Number((Math.round(value / tick) * tick).toFixed(8))
+  const side = name === 'long_position' ? 'BUY' : 'SELL'
+  const entry = roundTick(entryRaw)
+  const rawStop = stopTicks > 0 ? roundTick(entry + (side === 'BUY' ? -1 : 1) * stopTicks * tick) : null
+  const rawTake = profitTicks > 0 ? roundTick(entry + (side === 'BUY' ? 1 : -1) * profitTicks * tick) : null
+  const marketQuote = finiteNumber(side === 'BUY' ? quotes?.ask : quotes?.bid)
+  let orderType = 'market'
+  if (conditionalOrders && marketQuote > 0 && Math.abs(entry - marketQuote) > tick * 0.5) {
+    orderType = side === 'BUY' ? (entry < marketQuote ? 'limit' : 'stop') : (entry > marketQuote ? 'limit' : 'stop')
+  }
+  const reference = orderType === 'market' ? marketQuote : entry
+  const stopLoss = rawStop > 0 && (!(reference > 0) || (side === 'BUY' ? rawStop < reference : rawStop > reference)) ? String(rawStop) : ''
+  const takeProfit = rawTake > 0 && (!(reference > 0) || (side === 'BUY' ? rawTake > reference : rawTake < reference)) ? String(rawTake) : ''
+  return {
+    side,
+    orderType,
+    entryPrice: orderType === 'market' ? '' : String(entry),
+    stopLoss,
+    takeProfit,
+    source: name,
+    drawnEntry: entry,
+  }
+}

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { orderDraft, protectionReference, replayAtCutoff, replayOrderPreview, orderLevels, marketQuotes, money, validateEntry } from '../src/replayOrderModel.js'
+import { orderDraft, positionSetupFromShape, protectionReference, replayAtCutoff, replayOrderPreview, orderLevels, marketQuotes, money, validateEntry } from '../src/replayOrderModel.js'
 import { projectOrder, ReplayOrderPrimitive } from '../src/replayOrderPrimitive.js'
 
 const replay = { view_cursor_index: 1, visible_rows: [{ timestamp: 120, close: 1.102 }], payload: { cursor_index: 1, execution: {
@@ -131,4 +131,22 @@ test('order primitive releases references and redraws through native engine life
   assert.equal(primitive.attachment, null)
   primitive.setLevels({ entry: 1.1, stop: 1.09, target: 1.12 })
   assert.deepEqual(primitive.autoscaleInfo(), { priceRange: { minValue: 1.09, maxValue: 1.12 } })
+})
+
+test('TradingView long/short position drawing maps entry, stopLevel and profitLevel ticks into order drafts', () => {
+  const longShape = { name: 'long_position', points: [{ price: 1.27312 }], properties: { stopLevel: 170, profitLevel: 340 } }
+  assert.deepEqual(
+    positionSetupFromShape(longShape, { tickSize: '0.00001', quotes: { bid: 1.274, ask: 1.2741 }, conditionalOrders: true }),
+    { side: 'BUY', orderType: 'limit', entryPrice: '1.27312', stopLoss: '1.27142', takeProfit: '1.27652', source: 'long_position', drawnEntry: 1.27312 },
+  )
+  const shortStop = { name: 'short_position', points: [{ price: 1.272 }], properties: { stopLevel: 100, profitLevel: 200 } }
+  assert.deepEqual(
+    positionSetupFromShape(shortStop, { tickSize: '0.00001', quotes: { bid: 1.273, ask: 1.2731 }, conditionalOrders: true }),
+    { side: 'SELL', orderType: 'stop', entryPrice: '1.272', stopLoss: '1.273', takeProfit: '1.27', source: 'short_position', drawnEntry: 1.272 },
+  )
+  assert.deepEqual(
+    positionSetupFromShape(longShape, { tickSize: '0.00001', quotes: { bid: 1.2731, ask: 1.27312 }, conditionalOrders: false }),
+    { side: 'BUY', orderType: 'market', entryPrice: '', stopLoss: '1.27142', takeProfit: '1.27652', source: 'long_position', drawnEntry: 1.27312 },
+  )
+  assert.equal(positionSetupFromShape({ name: 'trend_line', points: [{ price: 1.2 }] }, { tickSize: '0.00001' }), null)
 })
