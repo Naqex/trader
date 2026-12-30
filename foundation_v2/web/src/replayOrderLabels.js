@@ -11,6 +11,23 @@ export function orderPriceColor(kind, theme, selected = false, side = 'BUY') {
   return kind === 'entry' ? side === 'SELL' ? palette.orderSelectedPrice : palette.orderEntryPrice : selected ? palette.orderSelectedPrice : palette.orderProtectionPrice
 }
 
+export function formatRiskReward(ratio) {
+  if (!(ratio > 0) || !Number.isFinite(ratio)) return null
+  if (ratio < 0.01) return '<0.01R'
+  return `${ratio.toFixed(2).replace(/(\.\d)0$/, '$1')}R`
+}
+
+export function protectionRiskReward(levels, kind, price) {
+  if (!kind.startsWith('target') || !levels) return null
+  const entry = Number(levels.entry), stop = Number(levels.stop), target = Number(price)
+  if (!(entry > 0) || !(stop > 0) || !(target > 0)) return null
+  const buy = levels.side !== 'SELL'
+  const risk = buy ? entry - stop : stop - entry
+  const reward = buy ? target - entry : entry - target
+  if (!(risk > 0) || !(reward > 0)) return null
+  return reward / risk
+}
+
 export function protectionProfit(levels, price) {
   const quantity = Number(levels.quantity), contract = Number(levels.contractSize)
   const declaredRate = Number(levels.quoteToAccountRate)
@@ -36,6 +53,8 @@ export function orderLabel(levels, kind, price, theme, t) {
     const value = Number(profit)
     text += ` → ${value > 0 ? '+' : value < 0 ? '−' : ''}${levels.currency === 'USD' ? '$' : ''}${amountFormat.format(Math.abs(value))}${levels.currency === 'USD' ? '' : ` ${levels.currency}`}`
   }
+  const rr = !ghost && !compact ? formatRiskReward(protectionRiskReward(levels, kind, price)) : null
+  if (rr) text += ` · ${rr}`
   // A protection at Entry shares the small handle layout, but remains a real
   // saved protection. Keep its full details available without marking it unset.
   const borderColor = entry ? levels.side === 'SELL' ? palette.orderSellBorder : palette.primary : color

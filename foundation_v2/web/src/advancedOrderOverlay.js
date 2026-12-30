@@ -80,8 +80,8 @@ export function createAdvancedOrderOverlay({ getState, getPane, getLine, t }) {
       if (drag?.kind === kind) drag.right = right
     }
   }
-  const paintRow = (row, state, price, preview = false) => {
-    const levels = preview ? { ...state.levels, [row.kind]: price } : state.levels
+  const paintRow = (row, state, price, preview = false, previewLevels = null) => {
+    const levels = previewLevels || (preview ? { ...state.levels, [row.kind]: price } : state.levels)
     const label = orderLabel(levels, row.kind, price, state.theme, t)
     paintPriceColor(row.kind, state)
     row.element.dataset.ghost = String(label.ghost)
@@ -129,6 +129,14 @@ export function createAdvancedOrderOverlay({ getState, getPane, getLine, t }) {
     drag.paintedPrice = price
     const row = rows.get(drag.kind)
     paintRow(row, state, price, true)
+    if (drag.kind === 'stop') {
+      const previewLevels = { ...state.levels, stop: price }
+      for (const targetRow of rows.values()) {
+        if (!targetRow.kind.startsWith('target')) continue
+        const targetPrice = priceOf(state.levels, targetRow.kind)
+        if (targetPrice > 0) paintRow(targetRow, state, targetPrice, false, previewLevels)
+      }
+    }
     setPrice(drag.kind, price)
     row.element.style.top = `${toY(drag.info, price)}px`
     row.element.dataset.invalid = String(Boolean(protectionError(state.levels, drag.kind, price)))

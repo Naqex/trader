@@ -36,3 +36,20 @@ export function scalperProtection(preset, entryValue, side, instrument) {
   }
   return result
 }
+
+export function scalperRiskReward(preset, reference, instrument) {
+  if (!preset?.stop?.enabled || !preset?.target?.enabled) return null
+  const resolveDistance = setting => {
+    const value = finiteNumber(setting?.value)
+    if (!(value > 0)) return null
+    if (setting.unit === 'percent') {
+      const entry = finiteNumber(reference)
+      return entry > 0 ? entry * value / 100 : null
+    }
+    const unit = setting.unit === 'pips' ? finiteNumber(instrument?.pip_size) : setting.unit === 'ticks' ? finiteNumber(instrument?.tick_size) : null
+    return unit > 0 ? value * unit : null
+  }
+  const risk = resolveDistance(preset.stop), reward = resolveDistance(preset.target)
+  if (!(risk > 0) || !(reward > 0)) return null
+  return reward / risk
+}

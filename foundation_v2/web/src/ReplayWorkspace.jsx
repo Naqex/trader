@@ -1122,7 +1122,7 @@ export default function ReplayWorkspace({ workspace, query }) {
                   {advancedChart ? <LegacyReplayToolbar workspace={workspace} theme={theme} speed={speed} onSpeed={setSpeed}
                     interval={effectiveReplayInterval} datasetSeconds={datasetSeconds} sync={replaySync} syncAvailable={Boolean(nativeHeaderSlots)}
                     onSync={value => { setIsPlaying(false); setReplaySync(value) }} onInterval={value => { setIsPlaying(false); setReplaySync(false); setReplayInterval(value) }}
-                    busy={Boolean(pendingAction)} available={!conflict && state.status === 'ready'} forwardOnly={propMode} canBack={cursor > 0 && !propMode} canForward={canReplayForward}
+                    busy={Boolean(pendingAction) && pendingAction !== 'step'} available={!conflict && Boolean(replay) && state.status !== 'error'} forwardOnly={propMode} canBack={cursor > 0 && !propMode} canForward={canReplayForward}
                     playing={isPlaying} onPlay={toggleReplay} onBack={rewindReplay} onForward={() => advanceReplay()} selecting={selectingReplayBar}
                     historical={historicalView} cursor={cursor} canonicalCursor={canonicalCursor} onLatest={() => loadSession(sessionId)}
                     onSelect={() => { setIsPlaying(false); setSelectingReplayBar(current => !current); setChartNotice('') }} />
