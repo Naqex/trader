@@ -404,7 +404,6 @@ export default function TradingViewReplayChart(props) {
         })
         chart.onIntervalChanged().subscribe(null, value => {
           if (marketMode === 'live') adapter.selectInterval(value)
-          try { chart.getPanes?.()?.[0]?.getMainSourcePriceScale?.()?.setAutoScale?.(true) } catch { /* Ignore if price scale is transiently detached. */ }
           latest.current.onPreferredIntervalChange?.(value)
           publishHeader(value)
           scheduleSave()
