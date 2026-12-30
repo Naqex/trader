@@ -26,7 +26,7 @@ import ChartIcon from './ChartIcon.jsx'
 import ChartFloatingToolbar from './ChartFloatingToolbar.jsx'
 import LegacyReplayToolbar from './LegacyReplayToolbar.jsx'
 import { replayResolution, resolutionSeconds } from './advancedReplayDatafeed.js'
-import { replayIntervalSteps, replayAdvance, replayRewind, replayRewindBucket, replaySelectionCursor, replayDelay } from './legacyReplayModel.js'
+import { replayIntervalSteps, replayAdvance, replayRewind, replayRewindBucket, replaySelectionCursor, replayDelay, readReplayPlaybackPrefs, writeReplayPlaybackPrefs } from './legacyReplayModel.js'
 import ChartOrderPanel, { useChartOrder } from './ChartOrderPanel.jsx'
 import { DEFAULT_COST_MODEL } from './TradeWorkspace.jsx'
 import TradingViewReplayChart from './TradingViewReplayChart.jsx'
@@ -162,9 +162,41 @@ export default function ReplayWorkspace({ workspace, query }) {
   const [datasetDraft, setDatasetDraft] = useState(requestedDataset)
   const [startDraft, setStartDraft] = useState(Number.isFinite(requestedStart) ? Math.max(0, requestedStart) : 0)
   const [jumpDraft, setJumpDraft] = useState(0)
-  const [speed, setSpeed] = useState('1')
-  const [replayInterval, setReplayInterval] = useState('1')
-  const [replaySync, setReplaySync] = useState(false)
+  const initialPlaybackPrefs = useMemo(() => readReplayPlaybackPrefs(typeof localStorage !== 'undefined' ? localStorage : null, workspace), [workspace])
+  const [speed, setSpeedState] = useState(() => initialPlaybackPrefs.speed)
+  const [replayInterval, setReplayIntervalState] = useState(() => initialPlaybackPrefs.interval || '1')
+  const [replaySync, setReplaySyncState] = useState(() => initialPlaybackPrefs.sync)
+  const [preferredChartInterval, setPreferredChartInterval] = useState(() => initialPlaybackPrefs.chartInterval)
+  const playbackWorkspaceRef = useRef(workspace)
+  const setSpeed = useCallback(next => {
+    setSpeedState(current => {
+      const resolved = typeof next === 'function' ? next(current) : next
+      writeReplayPlaybackPrefs(typeof localStorage !== 'undefined' ? localStorage : null, workspace, { speed: resolved })
+      return resolved
+    })
+  }, [workspace])
+  const setReplayInterval = useCallback(next => {
+    setReplayIntervalState(next)
+    writeReplayPlaybackPrefs(typeof localStorage !== 'undefined' ? localStorage : null, workspace, { interval: next })
+  }, [workspace])
+  const setReplaySync = useCallback(next => {
+    const resolved = Boolean(next)
+    setReplaySyncState(resolved)
+    writeReplayPlaybackPrefs(typeof localStorage !== 'undefined' ? localStorage : null, workspace, { sync: resolved })
+  }, [workspace])
+  const persistChartInterval = useCallback(interval => {
+    if (!interval) return
+    setPreferredChartInterval(interval)
+    writeReplayPlaybackPrefs(typeof localStorage !== 'undefined' ? localStorage : null, workspace, { chartInterval: interval })
+  }, [workspace])
+  useEffect(() => {
+    if (playbackWorkspaceRef.current === workspace) return
+    playbackWorkspaceRef.current = workspace
+    setSpeedState(initialPlaybackPrefs.speed)
+    setReplayIntervalState(initialPlaybackPrefs.interval || '1')
+    setReplaySyncState(initialPlaybackPrefs.sync)
+    setPreferredChartInterval(initialPlaybackPrefs.chartInterval)
+  }, [initialPlaybackPrefs, workspace])
   const [selectingReplayBar, setSelectingReplayBar] = useState(false)
   const replayIntervalInitialized = useRef('')
   const lastReplayDispatch = useRef(0)
@@ -577,10 +609,12 @@ export default function ReplayWorkspace({ workspace, query }) {
   useEffect(() => {
     if (!Number.isSafeInteger(datasetSeconds) || datasetSeconds < 1 || replayIntervalInitialized.current === sessionId) return
     replayIntervalInitialized.current = sessionId
-    try { setReplayInterval(replayResolution(datasetSeconds)) } catch { setReplayInterval('1') }
-    setReplaySync(false)
+    const saved = readReplayPlaybackPrefs(typeof localStorage !== 'undefined' ? localStorage : null, workspace)
+    if (saved.interval && replayIntervalSteps(saved.interval, datasetSeconds) !== null) setReplayIntervalState(saved.interval)
+    else { try { setReplayIntervalState(replayResolution(datasetSeconds)) } catch { setReplayIntervalState('1') } }
+    setReplaySyncState(saved.sync)
     setSelectingReplayBar(false)
-  }, [datasetSeconds, sessionId])
+  }, [datasetSeconds, sessionId, workspace])
 
   // Keep the story grounded in the same API-visible replay payload. Dataset
   // metadata is an enhancement when the catalog is available; it must never
@@ -1103,7 +1137,7 @@ export default function ReplayWorkspace({ workspace, query }) {
                     workspace={workspace} datasetId={replay.payload.dataset_id} datasetSha256={replay.dataset_sha256} viewCursorIndex={replay.view_cursor_index} symbol={replayContext.instrument} assetClass={order.instrument?.asset_class} seconds={activeDataset?.timeframe_seconds || replay.payload.execution?.timeframe_seconds}
                     cutoff={Number(replay.cutoff_timestamp)} stepTail={state.stepTail} theme={theme} levels={priceLevels} orderEditable={!order.disabled} orderCloseable={order.canClose && Boolean(order.active)} onOrderClose={order.close} onOrderEdit={() => { setIsPlaying(false); openPanel('order') }} orderGeneration={`${sessionId}:${revision}:${cursor}`}
                     onOrderDragStart={() => setIsPlaying(false)} tickSize={order.instrument?.tick_size} onOrderPriceChange={order.changePrice} onOrderValidationError={order.reportError} rows={visibleRows} sessionId={sessionId}
-                    viewportRequest={viewportRequest} drawings={drawings.objects} preferredInterval={nativeIntervalRef.current?.sessionId === sessionId ? nativeIntervalRef.current.interval : undefined} onHeaderSlots={slots => { if (slots?.interval) nativeIntervalRef.current = { sessionId, interval: slots.interval }; setNativeHeaderSlots(slots) }} selectingReplayBar={selectingReplayBar} onReplayBarSelect={selectReplayBar} />
+                    viewportRequest={viewportRequest} drawings={drawings.objects} preferredInterval={nativeIntervalRef.current?.sessionId === sessionId ? nativeIntervalRef.current.interval : undefined} fallbackInterval={preferredChartInterval} onPreferredIntervalChange={persistChartInterval} onHeaderSlots={slots => { if (slots?.interval) nativeIntervalRef.current = { sessionId, interval: slots.interval }; setNativeHeaderSlots(slots) }} selectingReplayBar={selectingReplayBar} onReplayBarSelect={selectReplayBar} />
                     : <Suspense fallback={<ChartLoadingState />}><ReplayChart theme={theme} levels={priceLevels} orderEditable={!order.disabled} orderCloseable={order.canClose && Boolean(order.active)} onOrderClose={order.close} orderGeneration={`${sessionId}:${revision}:${cursor}`} onOrderDragStart={() => setIsPlaying(false)} tickSize={order.instrument?.tick_size} onOrderPriceChange={order.changePrice} rows={visibleRows} sessionId={sessionId} chartType={chartType} showVolume={showVolume} showAverage={showAverage} viewportRequest={viewportRequest} drawings={drawings.objects} onCrosshair={setCrosshair} onAnchorSelect={handleChartAnchor} /></Suspense>}
                   <div className="chart-badge chart-badge-left">{replay.payload.dataset_id}</div>
                   <div className="chart-badge chart-badge-right">{replay.historical_view ? t("HISTORICAL CUTOFF") : t("LIVE REPLAY CURSOR")}</div>

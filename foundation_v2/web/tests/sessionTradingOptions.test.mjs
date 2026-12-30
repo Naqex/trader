@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { assetTradingDefaults, assetSlippageUnit, buildTradingOptions, sessionExecutionConfig, slippageAllowance, tradingOptionsError, tradingOptionsMatch, slippageGroups, updateGroupSlippage } from '../src/sessionTradingOptions.js'
+import { assetSpreadEquivalent, assetTradingDefaults, assetSlippageUnit, buildTradingOptions, quoteCurrencyMismatches, sessionExecutionConfig, slippageAllowance, tradingOptionsError, tradingOptionsMatch, slippageGroups, updateGroupSlippage } from '../src/sessionTradingOptions.js'
 import { marketQuotes } from '../src/replayOrderModel.js'
 import { createPropChartSession } from '../src/propSessionCreation.js'
 
@@ -134,4 +134,32 @@ test('pre-initialization risk previews include market and stop bounds but keep l
   assert.equal(config.costModel.slippage_model.unit,'pip')
   assert.equal(slippageAllowance(config.costModel).risk,0.0004)
   assert.deepEqual(slippageAllowance({version:'session-cost-v1',slippage_price_per_side:'0.0001'}),{risk:0.0002,reward:0.0002,variable:false})
+})
+
+test('spread equivalent converts price units to pip/tick and flags oversized FX spread mistakes', () => {
+  const usdjpy = { dataset_id:'jpy', instrument_id:'USD/JPY', instrument_spec:{asset_class:'fx',pip_size:'0.01',tick_size:'0.001',quote_ccy:'JPY',account_ccy:'USD'} }
+  assert.deepEqual(assetSpreadEquivalent(usdjpy, '0.6'), { unit:'pip', step:'0.01', value:'60', ratio:60, suspicious:true, suggestedPrice:'0.006', typed:'0.6' })
+  assert.deepEqual(assetSpreadEquivalent(usdjpy, '0.006'), { unit:'pip', step:'0.01', value:'0.6', ratio:0.6, suspicious:false, suggestedPrice:null, typed:'0.006' })
+  assert.equal(assetSpreadEquivalent(assets[0], '0.00004').value, '0.4')
+  assert.equal(assetSpreadEquivalent(assets[0], '0.00004').suspicious, false)
+  assert.equal(assetSpreadEquivalent(assets[0], '0.4').suggestedPrice, '0.00004')
+  assert.equal(assetSpreadEquivalent(assets[1], '0.45').unit, 'tick')
+  assert.equal(assetSpreadEquivalent(assets[1], '0.45').value, '45')
+  assert.equal(assetSpreadEquivalent(assets[1], '0.45').suspicious, false)
+  assert.equal(assetSpreadEquivalent(usdjpy, ''), null)
+})
+
+test('quote currency mismatch detector flags non-USD-quoted pairs without flagging USD-quoted pairs', () => {
+  const list = [
+    { dataset_id:'eurusd', instrument_id:'EUR/USD', replay_instrument_spec:{asset_class:'fx',account_ccy:'USD'} },
+    { dataset_id:'usdjpy', instrument_id:'USD/JPY', instrument_spec:{asset_class:'fx',quote_ccy:'JPY',account_ccy:'USD'} },
+    { dataset_id:'usdcad', instrument_id:'USD/CAD', instrument_spec:{asset_class:'fx',quote_ccy:'CAD',account_ccy:'USD'} },
+    { dataset_id:'dax', instrument_id:'DEUIDXEUR', instrument_spec:{asset_class:'index',quote_ccy:'EUR',account_ccy:'USD'} },
+    { dataset_id:'btc', instrument_id:'BTCUSD', instrument_spec:{asset_class:'crypto',quote_ccy:'USD',account_ccy:'USD'} },
+  ]
+  assert.deepEqual(quoteCurrencyMismatches(list), [
+    { instrumentId:'USD/JPY', quoteCcy:'JPY', accountCcy:'USD' },
+    { instrumentId:'USD/CAD', quoteCcy:'CAD', accountCcy:'USD' },
+    { instrumentId:'DEUIDXEUR', quoteCcy:'EUR', accountCcy:'USD' },
+  ])
 })

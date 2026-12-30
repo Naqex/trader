@@ -8425,5 +8425,8 @@
   "Trọng số đề xuất": {"vi": "Trọng số đề xuất", "en": "Proposed weight"},
   "Lý do kích hoạt": {"vi": "Lý do kích hoạt", "en": "Trigger reason"},
   "Lý do đóng an toàn": {"vi": "Lý do đóng an toàn", "en": "Fail-closed reason"},
-  "Bản nháp đối chiếu tệp .set (Chỉ đọc)": {"vi": "Bản nháp đối chiếu tệp .set (Chỉ đọc)", "en": "Draft .set Unified Diff (Read-Only)"}
+  "Bản nháp đối chiếu tệp .set (Chỉ đọc)": {"vi": "Bản nháp đối chiếu tệp .set (Chỉ đọc)", "en": "Draft .set Unified Diff (Read-Only)"},
+  "Spread (giá)": {"vi": "Spread (giá)", "en": "Spread (price)"},
+  "Kiểm tra đơn vị: {typed} {unit} = {suggested}": {"vi": "Kiểm tra đơn vị: {typed} {unit} = {suggested}", "en": "Check unit: {typed} {unit} = {suggested}"},
+  "Cảnh báo quy đổi PnL: {symbols} tính theo {quotes}, backend đang giả định tỷ giá 1:1 với {account} nên lãi/lỗ bị lệch. Nên chọn cặp định giá bằng {account} (vd: EUR/USD, GBP/USD, XAU/USD).": {"vi": "Cảnh báo quy đổi PnL: {symbols} tính theo {quotes}, backend đang giả định tỷ giá 1:1 với {account} nên lãi/lỗ bị lệch. Nên chọn cặp định giá bằng {account} (vd: EUR/USD, GBP/USD, XAU/USD).", "en": "PnL conversion warning: {symbols} is quoted in {quotes}, and the backend currently assumes a 1:1 rate to {account}, so PnL will be skewed. Prefer {account}-quoted pairs (e.g. EUR/USD, GBP/USD, XAU/USD)."}
 }

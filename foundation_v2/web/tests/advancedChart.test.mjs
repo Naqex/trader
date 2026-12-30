@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createAdvancedReplayDatafeed, replayBars, replayResolution } from '../src/advancedReplayDatafeed.js'
-import { readChartSnapshot, writeChartSnapshot } from '../src/advancedChartStorage.js'
+import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChartSnapshot, writeChartSnapshot } from '../src/advancedChartStorage.js'
+import { readReplayPlaybackPrefs, writeReplayPlaybackPrefs } from '../src/legacyReplayModel.js'
 
 const rows = Array.from({ length: 12 }, (_, index) => ({ timestamp: 1704067200 + index * 60, open: 1 + index / 100, high: 1.1 + index / 100, low: .9 + index / 100, close: 1.01 + index / 100, volume: index + 1 }))
 const adapter = (prefix = rows.slice(0, 6)) => createAdvancedReplayDatafeed({ symbol: 'EURUSD', seconds: 60, tickSize: .00001, rows: prefix, cutoff: prefix.at(-1).timestamp })
@@ -122,4 +123,36 @@ test('saved drawings/layouts stay scoped and snapshots from later cutoffs cannot
   assert.equal(readChartSnapshot(storage, 'session-b', 100), undefined)
   writeChartSnapshot(storage, 'session-a', 60, { drawing: 'revised' })
   assert.deepEqual(readChartSnapshot(storage, 'session-a', 60), { drawing: 'revised' })
+})
+
+test('workspace settings adapter persists favorites and toolbar positions while filtering out session-only keys', () => {
+  const map = new Map(), storage = { getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, value) }
+  const key = advancedChartSettingsKey('tenant-a')
+  const first = createAdvancedChartSettingsAdapter(storage, key)
+  first.setValue('chart.favoriteDrawings', '["LineToolTrendLine","LineToolRectangle"]')
+  first.setValue('chart.favoriteDrawingsPosition', '{"left":120,"top":80}')
+  first.setValue('IntervalWidget.quicks', '["1","5","60","1D"]')
+  first.setValue('ChartFavoriteDrawingToolbarWidget.visible', 'true')
+  first.setValue('chart.properties', '{"symbol":"LEAK"}')
+  first.setValue('trading.chart.proterty', 'ignored')
+  const second = createAdvancedChartSettingsAdapter(storage, key)
+  assert.deepEqual(second.initialSettings, {
+    'chart.favoriteDrawings': '["LineToolTrendLine","LineToolRectangle"]',
+    'chart.favoriteDrawingsPosition': '{"left":120,"top":80}',
+    'IntervalWidget.quicks': '["1","5","60","1D"]',
+    'ChartFavoriteDrawingToolbarWidget.visible': 'true',
+  })
+  second.removeValue('IntervalWidget.quicks')
+  assert.equal(createAdvancedChartSettingsAdapter(storage, key).initialSettings['IntervalWidget.quicks'], undefined)
+  storage.setItem(key, '{bad json')
+  assert.deepEqual(createAdvancedChartSettingsAdapter(storage, key).initialSettings, {})
+})
+
+test('replay playback preferences persist speed, interval, sync and chartInterval with safe validation', () => {
+  const map = new Map(), storage = { getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, value) }
+  assert.deepEqual(readReplayPlaybackPrefs(storage, 'tenant-a'), { speed: '1', interval: null, sync: false, chartInterval: null })
+  writeReplayPlaybackPrefs(storage, 'tenant-a', { speed: '4', interval: '60', sync: true, chartInterval: '15' })
+  assert.deepEqual(readReplayPlaybackPrefs(storage, 'tenant-a'), { speed: '4', interval: '60', sync: true, chartInterval: '15' })
+  writeReplayPlaybackPrefs(storage, 'tenant-a', { speed: '999', interval: 'INVALID' })
+  assert.deepEqual(readReplayPlaybackPrefs(storage, 'tenant-a'), { speed: '1', interval: null, sync: true, chartInterval: '15' })
 })

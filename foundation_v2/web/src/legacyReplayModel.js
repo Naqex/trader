@@ -52,3 +52,32 @@ export function replayDelay(speed, lastDispatch, now) {
   const rate = Math.max(1, Math.min(16, Number(speed) || 1))
   return Math.max(0, 1000 / rate - Math.max(0, now - lastDispatch))
 }
+
+export function replayPlaybackPrefsKey(workspace) {
+  return `tw:replay:playback-prefs:v1:${workspace || 'default'}`
+}
+
+export function readReplayPlaybackPrefs(storage, workspace) {
+  try {
+    const raw = JSON.parse(storage?.getItem(replayPlaybackPrefsKey(workspace)) || 'null')
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { speed: '1', interval: null, sync: false, chartInterval: null }
+    const speedNum = Number(raw.speed)
+    const speed = Number.isFinite(speedNum) && speedNum >= 0.5 && speedNum <= 16 ? String(raw.speed) : '1'
+    const interval = typeof raw.interval === 'string' && REPLAY_INTERVALS.includes(raw.interval) ? raw.interval : null
+    const chartInterval = typeof raw.chartInterval === 'string' && raw.chartInterval.length > 0 && raw.chartInterval.length <= 16 ? raw.chartInterval : null
+    return { speed, interval, sync: Boolean(raw.sync), chartInterval }
+  } catch {
+    return { speed: '1', interval: null, sync: false, chartInterval: null }
+  }
+}
+
+export function writeReplayPlaybackPrefs(storage, workspace, patch) {
+  try {
+    const current = readReplayPlaybackPrefs(storage, workspace)
+    const next = { ...current, ...patch }
+    storage?.setItem(replayPlaybackPrefsKey(workspace), JSON.stringify(next))
+    return next
+  } catch {
+    return null
+  }
+}

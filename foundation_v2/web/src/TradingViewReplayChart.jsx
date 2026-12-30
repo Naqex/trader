@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createAdvancedReplayDatafeed } from './advancedReplayDatafeed.js'
 import { createLiveChartDatafeed } from './liveChartDatafeed.js'
 import { createReplayChartWindowReader } from './replayChartWindow.js'
-import { readChartSnapshot, writeChartSnapshot } from './advancedChartStorage.js'
+import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChartSnapshot, writeChartSnapshot } from './advancedChartStorage.js'
 import { createChartSave } from './advancedChartSave.js'
 import { bindBrowserChartAnnotations } from './browserChartAnnotations.js'
 import ChartLoadingState from './ChartLoadingState.jsx'
@@ -168,12 +168,14 @@ export default function TradingViewReplayChart(props) {
       try { saved = readChartSnapshot(localStorage, storageKey, Number(current.cutoff)) }
       catch { setMessage('Không đọc được chart đã lưu trên trình duyệt này.') }
       const seriesState = saved?.charts?.[0]?.panes?.flatMap(pane => pane.sources || []).find(source => source.type === 'MainSeries')?.state
-      const restoredInterval = adapter.supported.includes(current.preferredInterval) ? current.preferredInterval : marketMode !== 'live' && adapter.supported.includes(seriesState?.interval) ? seriesState.interval : adapter.interval
+      const restoredInterval = adapter.supported.includes(current.preferredInterval) ? current.preferredInterval : marketMode !== 'live' && adapter.supported.includes(seriesState?.interval) ? seriesState.interval : adapter.supported.includes(current.fallbackInterval) ? current.fallbackInterval : adapter.interval
       if (seriesState) { seriesState.symbol = symbol; seriesState.interval = restoredInterval }
+      const settingsAdapter = createAdvancedChartSettingsAdapter(typeof localStorage !== 'undefined' ? localStorage : null, advancedChartSettingsKey(workspace))
       widget = new window.TradingView.widget({
         container: host.current, library_path: '/charting_library/', datafeed: adapter.datafeed,
         symbol, interval: restoredInterval, locale: locale.slice(0, 2), timezone: chartTimezone(), theme: theme === 'light' ? 'Light' : 'Dark', autosize: true,
         ...(saved ? { saved_data: saved } : {}),
+        settings_adapter: settingsAdapter,
         custom_css_url: '/chart-legacy.css?v=compact-0.3.0', favorites: { intervals: adapter.supported, chartTypes: ['Candles'] },
         header_widget_buttons_mode: 'adaptive',
         auto_save_delay: 1,
@@ -389,7 +391,7 @@ export default function TradingViewReplayChart(props) {
           resizeChrome()
           publishHeader()
         })
-        chart.onIntervalChanged().subscribe(null, value => { if(marketMode === 'live')adapter.selectInterval(value); publishHeader(value); scheduleSave() })
+        chart.onIntervalChanged().subscribe(null, value => { if (marketMode === 'live') adapter.selectInterval(value); latest.current.onPreferredIntervalChange?.(value); publishHeader(value); scheduleSave() })
         chart.onVisibleRangeChanged?.().subscribe(null, () => syncOrderHandles())
         chart.onChartTypeChanged().subscribe(null, () => { publishHeader(); scheduleSave() })
         publishHeader()
