@@ -156,3 +156,24 @@ test('replay playback preferences persist speed, interval, sync and chartInterva
   writeReplayPlaybackPrefs(storage, 'tenant-a', { speed: '999', interval: 'INVALID' })
   assert.deepEqual(readReplayPlaybackPrefs(storage, 'tenant-a'), { speed: '1', interval: null, sync: false, chartInterval: '15' })
 })
+
+test('firstDataRequest ignores to===cutoff so boundary candles are never dropped across timeframes, and getServerTime reports replay cutoff', async () => {
+  const seenPeriods = []
+  const cutoff = rows[5].timestamp
+  const item = createAdvancedReplayDatafeed({
+    symbol: 'EURUSD', seconds: 60, tickSize: 0.00001, rows: rows.slice(0, 6), cutoff,
+    readHistory: async (_resolution, period) => {
+      seenPeriods.push(period)
+      const bars = replayBars(rows, cutoff, 60)
+      return period.to == null ? bars : bars.filter(bar => bar.time < period.to * 1000)
+    },
+  })
+  const serverTime = await new Promise(resolve => item.datafeed.getServerTime(resolve))
+  assert.equal(serverTime, cutoff)
+  const initial = await getBars(item.datafeed, { from: rows[0].timestamp, to: cutoff, countBack: 6, firstDataRequest: true }, '1')
+  assert.equal(seenPeriods[0].to, undefined)
+  assert.equal(initial.bars.at(-1).time, cutoff * 1000)
+  const older = await getBars(item.datafeed, { from: rows[0].timestamp, to: cutoff, countBack: 6, firstDataRequest: false }, '1')
+  assert.equal(older.bars.at(-1).time, rows[4].timestamp * 1000)
+  item.dispose()
+})

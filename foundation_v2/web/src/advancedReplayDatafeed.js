@@ -26,6 +26,7 @@ function bucketTime(timestamp, period) {
 
 const periodOf = resolution => resolution.endsWith('S') || /^\d+$/.test(resolution) ? resolutionSeconds(resolution) : resolution
 const sameRow = (left, right) => left === right || ['timestamp', 'open', 'high', 'low', 'close', 'volume', 'tick_volume'].every(key => left?.[key] === right?.[key])
+const sameBar = (left, right) => left === right || ['time', 'open', 'high', 'low', 'close', 'volume'].every(key => left?.[key] === right?.[key])
 
 function verifiedTail(tail, previousCutoff, nextCutoff, rows) {
   if (!tail || tail.baseCutoff !== previousCutoff || tail.cutoff !== Number(nextCutoff)
@@ -93,7 +94,8 @@ export function createAdvancedReplayDatafeed({ symbol, seconds, tickSize, rows, 
   }
   const defer = callback => setTimeout(callback, 0)
   const datafeed = {
-    onReady(callback) { defer(() => alive && callback({ supported_resolutions: supported, supports_marks: false, supports_timescale_marks: false, supports_time: false })) },
+    onReady(callback) { defer(() => alive && callback({ supported_resolutions: supported, supports_marks: false, supports_timescale_marks: false, supports_time: true })) },
+    getServerTime(callback) { defer(() => alive && Number.isFinite(Number(limit)) && callback(Math.floor(Number(limit)))) },
     searchSymbols(input, exchange, symbolType, callback) { defer(() => alive && callback(symbol.toLowerCase().includes(input.toLowerCase()) ? [{ symbol, full_name: symbol, description: symbol, exchange: 'Replay', ticker: symbol, type }] : [])) },
     resolveSymbol(name, callback, error) { defer(() => {
       if (!alive) return
@@ -106,11 +108,15 @@ export function createAdvancedReplayDatafeed({ symbol, seconds, tickSize, rows, 
     }) },
     getBars(info, resolution, period, callback, error) {
       const requestedGeneration = generation
+      // Initial/timeframe-switch requests anchor to the replay cutoff. Passing
+      // period.to === cutoff drops the active candle whenever cutoff lands on a
+      // bucket boundary (e.g. 09:30 for 1m/5m/15m/30m).
+      const effectivePeriod = period?.firstDataRequest ? { ...period, to: undefined } : period
       if (readHistory) {
         if (info.ticker !== symbol || !supported.includes(resolution)) {
           defer(() => alive && requestedGeneration === generation && error('Symbol hoặc resolution khác dataset.')); return
         }
-        Promise.resolve().then(() => readHistory(resolution, period)).then(bars => {
+        Promise.resolve().then(() => readHistory(resolution, effectivePeriod)).then(bars => {
           if (!alive || requestedGeneration !== generation) return
           defer(() => alive && requestedGeneration === generation && callback(bars.map(bar => ({ ...bar })), { noData: bars.length === 0 }))
         }).catch(cause => defer(() => alive && requestedGeneration === generation && error(cause.message)))
@@ -119,16 +125,19 @@ export function createAdvancedReplayDatafeed({ symbol, seconds, tickSize, rows, 
       let bars
       try {
         if (info.ticker !== symbol) throw new Error('Symbol khác dataset.')
-        const allowed = history(resolution).filter(bar => bar.time < period.to * 1000)
-        const fromIndex = allowed.findIndex(bar => bar.time >= period.from * 1000)
-        const start = Math.min(fromIndex < 0 ? allowed.length : fromIndex, Math.max(0, allowed.length - (period.countBack || 0)))
+        const allowed = effectivePeriod?.to == null ? history(resolution) : history(resolution).filter(bar => bar.time < effectivePeriod.to * 1000)
+        const fromIndex = effectivePeriod?.from == null ? 0 : allowed.findIndex(bar => bar.time >= effectivePeriod.from * 1000)
+        const start = Math.min(fromIndex < 0 ? allowed.length : fromIndex, Math.max(0, allowed.length - (effectivePeriod?.countBack || 0)))
         bars = allowed.slice(start).map(bar => ({ ...bar }))
       } catch (cause) { defer(() => alive && requestedGeneration === generation && error(cause.message)); return }
       defer(() => alive && requestedGeneration === generation && callback(bars, { noData: bars.length === 0 }))
     },
     subscribeBars(info, resolution, callback, id, reset) {
       if (info.ticker !== symbol || !supported.includes(resolution)) return
-      subscriptions.set(id, { resolution, callback, reset, last: history(resolution).at(-1), seedCutoff: readHistory ? null : Number(limit) })
+      const localLast = history(resolution).at(-1)
+      // Do not seed higher-timeframe bars truncated by the 2000-row local window.
+      const localComplete = !readHistory || (visible.length > 0 && Number.isFinite(localLast?.time) && localLast.time > Number(visible[0].timestamp) * 1000)
+      subscriptions.set(id, { resolution, callback, reset, last: localComplete ? localLast : undefined, seedCutoff: readHistory ? null : Number(limit) })
       if (readHistory) {
         const item = subscriptions.get(id), requestedGeneration = generation, requestedUpdate = updateGeneration, requestedCutoff = Number(limit)
         Promise.resolve().then(() => readHistory(resolution, { countBack: 1 })).then(bars => {
@@ -194,7 +203,7 @@ export function createAdvancedReplayDatafeed({ symbol, seconds, tickSize, rows, 
           pending.get(requestKey).then(bars => {
             if (!alive || requestedGeneration !== generation || requestedUpdate !== updateGeneration || ![...subscriptions.values()].includes(item)) return
             for (const bar of bars) {
-              if (!item.last || bar.time > item.last.time || (bar.time === item.last.time && JSON.stringify(bar) !== JSON.stringify(item.last))) {
+              if (!item.last || bar.time > item.last.time || (bar.time === item.last.time && !sameBar(bar, item.last))) {
                 item.last = { ...bar }; item.callback({ ...bar })
               }
             }

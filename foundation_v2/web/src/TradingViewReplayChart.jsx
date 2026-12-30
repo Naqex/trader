@@ -402,7 +402,13 @@ export default function TradingViewReplayChart(props) {
           resizeChrome()
           publishHeader()
         })
-        chart.onIntervalChanged().subscribe(null, value => { if (marketMode === 'live') adapter.selectInterval(value); latest.current.onPreferredIntervalChange?.(value); publishHeader(value); scheduleSave() })
+        chart.onIntervalChanged().subscribe(null, value => {
+          if (marketMode === 'live') adapter.selectInterval(value)
+          try { chart.getPanes?.()?.[0]?.getMainSourcePriceScale?.()?.setAutoScale?.(true) } catch { /* Ignore if price scale is transiently detached. */ }
+          latest.current.onPreferredIntervalChange?.(value)
+          publishHeader(value)
+          scheduleSave()
+        })
         chart.onVisibleRangeChanged?.().subscribe(null, () => syncOrderHandles())
         chart.onChartTypeChanged().subscribe(null, () => { publishHeader(); scheduleSave() })
         publishHeader()
