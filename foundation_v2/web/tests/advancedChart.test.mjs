@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createAdvancedReplayDatafeed, replayBars, replayResolution } from '../src/advancedReplayDatafeed.js'
 import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChartSnapshot, writeChartSnapshot } from '../src/advancedChartStorage.js'
 import { readReplayPlaybackPrefs, writeReplayPlaybackPrefs } from '../src/legacyReplayModel.js'
-import { tradingSessionBandIndex, tradingSessionStartMarks } from '../src/tradingSessionsIndicator.js'
+import { collectSessionLabelMarks, isIntradayResolution, tradingSessionBandIndex, tradingSessionSlot } from '../src/tradingSessionsIndicator.js'
 
 const rows = Array.from({ length: 12 }, (_, index) => ({ timestamp: 1704067200 + index * 60, open: 1 + index / 100, high: 1.1 + index / 100, low: .9 + index / 100, close: 1.01 + index / 100, volume: index + 1 }))
 const adapter = (prefix = rows.slice(0, 6)) => createAdvancedReplayDatafeed({ symbol: 'EURUSD', seconds: 60, tickSize: .00001, rows: prefix, cutoff: prefix.at(-1).timestamp })
@@ -191,11 +191,26 @@ test('trading sessions indicator maps fixed UTC hours to VN bands and honors tog
   assert.equal(tradingSessionBandIndex(utcHour(21)), 3)
   assert.ok(Number.isNaN(tradingSessionBandIndex(utcHour(22))))
   assert.ok(Number.isNaN(tradingSessionBandIndex(utcHour(7), { showLondon: false })))
-  assert.deepEqual(tradingSessionStartMarks(NaN, 0, 0), [1, NaN, NaN, NaN, NaN])
-  assert.deepEqual(tradingSessionStartMarks(0, 0, 1), [NaN, NaN, NaN, NaN, NaN])
-  assert.deepEqual(tradingSessionStartMarks(0, 1, 7), [NaN, 1, NaN, NaN, NaN])
-  assert.deepEqual(tradingSessionStartMarks(1, 2, 13), [NaN, NaN, 1, NaN, NaN])
-  assert.deepEqual(tradingSessionStartMarks(2, 3, 16), [NaN, NaN, NaN, 1, NaN])
-  assert.deepEqual(tradingSessionStartMarks(3, NaN, 22), [NaN, NaN, NaN, NaN, 1])
-  assert.deepEqual(tradingSessionStartMarks(4, NaN, 23), [NaN, NaN, NaN, NaN, NaN])
+  assert.equal(tradingSessionSlot(utcHour(22)), 4)
+  assert.equal(tradingSessionSlot(utcHour(23)), 4)
+  assert.ok(Number.isNaN(tradingSessionSlot(utcHour(7), { showLondon: false })))
+  assert.equal(isIntradayResolution('15'), true)
+  assert.equal(isIntradayResolution('60'), true)
+  assert.equal(isIntradayResolution('1D'), false)
+  assert.equal(isIntradayResolution('W'), false)
+  const samples = [
+    { x: 0, timeMs: utcHour(21) },
+    { x: 40, timeMs: utcHour(21) },
+    { x: 80, timeMs: utcHour(22) },
+    { x: 100, timeMs: utcHour(23) },
+    { x: 160, timeMs: Date.UTC(2014, 10, 6, 0, 0, 0) },
+    { x: 170, timeMs: Date.UTC(2014, 10, 6, 7, 0, 0) },
+    { x: 240, timeMs: Date.UTC(2014, 10, 6, 13, 0, 0) },
+  ]
+  const marks = collectSessionLabelMarks(samples, {}, 56)
+  assert.deepEqual(marks.map(m => [m.x, m.text]), [
+    [80, 'Nghỉ 05h'],
+    [160, 'Á 07h'],
+    [240, 'Âu–Mỹ 20h'],
+  ])
 })

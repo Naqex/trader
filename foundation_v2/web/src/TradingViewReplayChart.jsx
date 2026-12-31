@@ -8,7 +8,7 @@ import { createReplayChartWindowReader } from './replayChartWindow.js'
 import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChartSnapshot, writeChartSnapshot } from './advancedChartStorage.js'
 import { createChartSave } from './advancedChartSave.js'
 import { bindBrowserChartAnnotations } from './browserChartAnnotations.js'
-import { createTradingSessionsIndicators, TRADING_SESSIONS_STUDY_NAME } from './tradingSessionsIndicator.js'
+import { createSessionLabelsOverlay, createTradingSessionsIndicators, TRADING_SESSIONS_STUDY_NAME } from './tradingSessionsIndicator.js'
 import ChartLoadingState from './ChartLoadingState.jsx'
 import { createAdvancedOrderOverlay, readOrderPriceScale } from './advancedOrderOverlay.js'
 import { orderPriceColor, orderKinds } from './replayOrderLabels.js'
@@ -89,7 +89,7 @@ export default function TradingViewReplayChart(props) {
   useEffect(() => {
     let cancelled = false, layoutSave, historyReader, saveState = 'saved', restoringImports = false, importedShapes = []
     let widget, adapter, chart, headerSlots, headerObserver, nativeHeader, chartReady = false, renderingOverlays = false, fittedLevels = '', reservedWidth = -1, chromeWidth = -1, chromeHeight = -1, resizeFrame = 0, publishFrame = 0
-    let orderOverlay
+    let orderOverlay, sessionLabelsOverlay
     const lineByKind = new Map(), lineSignatures = new Map()
     const resizeChrome = () => {
       const frame = host.current?.querySelector('iframe'), canvas = host.current?.closest('.chart-canvas')
@@ -107,7 +107,7 @@ export default function TradingViewReplayChart(props) {
         const current = host.current?.querySelector('iframe')
         if (current?.isConnected) {
           current.contentWindow?.dispatchEvent(new Event('resize'))
-          resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; if (!cancelled) orderOverlay?.sync() })
+          resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; if (!cancelled) { orderOverlay?.sync(); sessionLabelsOverlay?.sync() } })
         }
       })
     }
@@ -122,7 +122,7 @@ export default function TradingViewReplayChart(props) {
     setStatus('loading'); setMessage('')
     const save = () => layoutSave?.save()
     const scheduleSave = () => { if (chartReady && !restoringImports && !renderingOverlays) layoutSave?.dirty() }
-    const clearOrderHandles = () => { orderOverlay?.destroy(); orderOverlay = null }
+    const clearOrderHandles = () => { orderOverlay?.destroy(); orderOverlay = null; sessionLabelsOverlay?.destroy(); sessionLabelsOverlay = null }
     const orderPane = () => {
       const frame = host.current?.querySelector('iframe'), doc = frame?.contentDocument
       const priceScale = readOrderPriceScale(chart)
@@ -147,6 +147,8 @@ export default function TradingViewReplayChart(props) {
         t,
       })
       orderOverlay.sync()
+      sessionLabelsOverlay ??= createSessionLabelsOverlay({ getChart: () => (cancelled ? null : chart), getPane: orderPane })
+      sessionLabelsOverlay.sync()
     }
     const saveShortcut = event => {
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's') { event.preventDefault(); save() }
@@ -300,7 +302,7 @@ export default function TradingViewReplayChart(props) {
             applyVolumeAppearance(widget, chart, latest.current.theme)
             hideDefaultVolumeStudies(chart)
             // Seed/upgrade the trading-sessions highlight once per workspace so users can remove it cleanly afterward.
-            const sessionsSeedKey = `tw:advanced-chart:sessions-seeded:v3:${workspace}`
+            const sessionsSeedKey = `tw:advanced-chart:sessions-seeded:v4:${workspace}`
             try {
               const alreadySeeded = localStorage.getItem(sessionsSeedKey) === '1'
               const existingSessions = chart.getAllStudies().filter(study => study.name === TRADING_SESSIONS_STUDY_NAME)
@@ -331,7 +333,7 @@ export default function TradingViewReplayChart(props) {
           requestAnimationFrame(() => { if (!cancelled && latest.current.selectingReplayBar && replayHoverTimestamp != null) latest.current.onReplayBarSelect?.(replayHoverTimestamp) })
         })
         widget.subscribe('onAutoSaveNeeded', scheduleSave)
-        widget.subscribe('study_event', scheduleSave)
+        widget.subscribe('study_event', () => { scheduleSave(); sessionLabelsOverlay?.scheduleSync() })
         widget.subscribe('drawing_event', (id, event) => {
           if (restoringImports || renderingOverlays) return
           if (importedShapes.includes(id)) { if (event === 'remove') setTimeout(importAnnotations, 0); return }
@@ -370,7 +372,7 @@ export default function TradingViewReplayChart(props) {
             if (action === 'remove') chart.removeEntity(item.id)
             else if (action === 'visibility') chart.setEntityVisibility(item.id, !item.visible)
             else if (chart.selection().canBeAddedToSelection(item.id)) chart.selection().set(item.id)
-            if (action !== 'select') scheduleSave()
+            if (action !== 'select') { scheduleSave(); sessionLabelsOverlay?.scheduleSync() }
             else publishHeader()
           },
           capture: async (mode = 'download') => {
@@ -420,6 +422,7 @@ export default function TradingViewReplayChart(props) {
           if (marketMode === 'live') adapter.selectInterval(value)
           latest.current.onPreferredIntervalChange?.(value)
           publishHeader(value)
+          sessionLabelsOverlay?.scheduleSync()
           scheduleSave()
         })
         chart.onVisibleRangeChanged?.().subscribe(null, () => syncOrderHandles())
