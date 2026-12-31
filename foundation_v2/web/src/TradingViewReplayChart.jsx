@@ -147,7 +147,7 @@ export default function TradingViewReplayChart(props) {
       try {
         for (const zone of h1Context.zones) {
           const endSec = Math.max(zone.startSec + 3600, cutoffSec)
-          const color = zone.side === 'supply' ? '#e879f9' : '#8b5cf6'
+          const color = zone.side === 'supply' ? '#f43f5e' : '#10b981'
           const id = chart.createMultipointShape(
             [{ time: zone.startSec, price: zone.top }, { time: endSec, price: zone.bottom }],
             {
@@ -160,7 +160,7 @@ export default function TradingViewReplayChart(props) {
               overrides: {
                 color,
                 backgroundColor: color,
-                transparency: 87,
+                transparency: 90,
                 linewidth: 1,
                 extendRight: true,
                 fillBackground: true,
@@ -535,6 +535,7 @@ export default function TradingViewReplayChart(props) {
           latest.current.onPreferredIntervalChange?.(value)
           publishHeader(value)
           sessionLabelsOverlay?.scheduleSync()
+          chart.dataReady(() => { if (!cancelled) drawAutoZones() })
           scheduleSave()
         })
         chart.onVisibleRangeChanged?.().subscribe(null, () => syncOrderHandles())

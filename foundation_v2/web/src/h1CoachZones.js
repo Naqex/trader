@@ -261,7 +261,7 @@ export function createH1CoachHudOverlay({ getState, getPane, onToggleZones }) {
       lineHeight: '14px',
       whiteSpace: 'nowrap',
     })
-    toggleBtn.setAttribute('aria-label', 'Bật hoặc tắt hộp tím H1 tự động')
+    toggleBtn.setAttribute('aria-label', 'Bật hoặc tắt hộp H1 tự động')
     toggleBtn.addEventListener('click', event => {
       event.preventDefault()
       event.stopPropagation()
@@ -328,9 +328,9 @@ export function createH1CoachHudOverlay({ getState, getPane, onToggleZones }) {
     trendEl.style.color = trendColor
 
     toggleBtn.textContent = state.enabled ? 'Hộp: Bật' : 'Hộp: Tắt'
-    toggleBtn.style.backgroundColor = state.enabled ? 'rgba(168, 85, 247, 0.20)' : 'transparent'
-    toggleBtn.style.borderColor = state.enabled ? '#a855f7' : (isLight ? 'rgba(15, 23, 42, 0.2)' : 'rgba(255, 255, 255, 0.2)')
-    toggleBtn.style.color = state.enabled ? (isLight ? '#7e22ce' : '#d8b4fe') : (isLight ? '#475569' : '#94a3b8')
+    toggleBtn.style.backgroundColor = state.enabled ? (isLight ? 'rgba(15, 23, 42, 0.08)' : 'rgba(148, 163, 184, 0.20)') : 'transparent'
+    toggleBtn.style.borderColor = state.enabled ? (isLight ? 'rgba(15, 23, 42, 0.35)' : 'rgba(203, 213, 225, 0.45)') : (isLight ? 'rgba(15, 23, 42, 0.2)' : 'rgba(255, 255, 255, 0.2)')
+    toggleBtn.style.color = state.enabled ? (isLight ? '#0f172a' : '#f1f5f9') : (isLight ? '#475569' : '#94a3b8')
 
     hintEl.textContent = ctx?.trend?.hint || 'Đợi dữ liệu H1 đã đóng'
     hintEl.style.color = isLight ? '#475569' : '#cbd5e1'
@@ -341,9 +341,9 @@ export function createH1CoachHudOverlay({ getState, getPane, onToggleZones }) {
     const supplyText = `● Hộp Bán: ${formatDistance(ctx?.nearestSupply)}`
     const demandText = `● Hộp Mua: ${formatDistance(ctx?.nearestDemand)}`
     supplyEl.textContent = supplyText
-    supplyEl.style.color = isLight ? '#a21caf' : '#f0abfc'
+    supplyEl.style.color = isLight ? '#be123c' : '#fb7185'
     demandEl.textContent = demandText
-    demandEl.style.color = isLight ? '#6d28d9' : '#c4b5fd'
+    demandEl.style.color = isLight ? '#047857' : '#34d399'
   }
 
   return {
