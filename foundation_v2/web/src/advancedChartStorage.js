@@ -47,13 +47,28 @@ export function createAdvancedChartSettingsAdapter(storage, key) {
   }
 }
 
-export function readChartSnapshotCutoff(storage, key, cutoff) {
+function layoutDrawingsSignature(layout) {
+  if (!layout || typeof layout !== 'object') return '[]'
+  const drawings = []
+  for (const chart of layout.charts || []) {
+    for (const pane of chart?.panes || []) {
+      for (const source of pane?.sources || []) {
+        if (!source || source.type === 'MainSeries' || source.type === 'Study') continue
+        drawings.push({ id: source.id, type: source.type, points: source.points, state: source.state })
+      }
+    }
+  }
+  return JSON.stringify(drawings)
+}
+
+export function shouldResetChartOnRewind(storage, key, prevCutoff, nextCutoff) {
+  if (!Number.isFinite(prevCutoff) || !Number.isFinite(nextCutoff) || nextCutoff >= prevCutoff) return false
   try {
-    const snapshots = JSON.parse(storage.getItem(key) || '[]')
-    if (!Array.isArray(snapshots)) return null
-    const best = snapshots.filter(item => item.version === 1 && Number.isFinite(item.cutoff) && item.cutoff <= cutoff && item.layout).sort((a, b) => b.cutoff - a.cutoff)[0]
-    return best ? best.cutoff : null
-  } catch { return null }
+    const prevSnap = readChartSnapshot(storage, key, prevCutoff)
+    const nextSnap = readChartSnapshot(storage, key, nextCutoff)
+    if (!prevSnap && !nextSnap) return false
+    return layoutDrawingsSignature(prevSnap) !== layoutDrawingsSignature(nextSnap)
+  } catch { return true }
 }
 
 export function readChartSnapshot(storage, key, cutoff) {

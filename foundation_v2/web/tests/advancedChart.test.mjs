@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createAdvancedReplayDatafeed, replayBars, replayResolution } from '../src/advancedReplayDatafeed.js'
-import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChartSnapshot, readChartSnapshotCutoff, writeChartSnapshot } from '../src/advancedChartStorage.js'
+import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChartSnapshot, shouldResetChartOnRewind, writeChartSnapshot } from '../src/advancedChartStorage.js'
 import { readReplayPlaybackPrefs, writeReplayPlaybackPrefs } from '../src/legacyReplayModel.js'
 import { collectSessionLabelMarks, isIntradayResolution, tradingSessionBandIndex } from '../src/tradingSessionsIndicator.js'
 
@@ -119,15 +119,21 @@ test('saved drawings/layouts stay scoped and snapshots from later cutoffs cannot
   writeChartSnapshot(storage, 'session-a', 60, { drawing: 'earlier' })
   writeChartSnapshot(storage, 'session-a', 90, { drawing: 'later' })
   assert.equal(readChartSnapshot(storage, 'session-a', 59), undefined)
-  assert.equal(readChartSnapshotCutoff(storage, 'session-a', 59), null)
-  assert.equal(readChartSnapshotCutoff(storage, 'session-a', 70), 60)
-  assert.equal(readChartSnapshotCutoff(storage, 'session-a', 85), 60)
-  assert.equal(readChartSnapshotCutoff(storage, 'session-a', 90), 90)
   assert.deepEqual(readChartSnapshot(storage, 'session-a', 70), { drawing: 'earlier' })
   assert.deepEqual(readChartSnapshot(storage, 'session-a', 90), { drawing: 'later' })
   assert.equal(readChartSnapshot(storage, 'session-b', 100), undefined)
   writeChartSnapshot(storage, 'session-a', 60, { drawing: 'revised' })
   assert.deepEqual(readChartSnapshot(storage, 'session-a', 60), { drawing: 'revised' })
+
+  const line = { id: 'd1', type: 'LineToolTrendLine', points: [{ time_t: 50, price: 1.2 }], state: { text: 'a' } }
+  const layoutWithLine = (zoom, extra = []) => ({ charts: [{ panes: [{ sources: [{ type: 'MainSeries', state: { zoom } }, { type: 'Study', id: 's1' }, line, ...extra] }] }] })
+  writeChartSnapshot(storage, 'session-c', 60, layoutWithLine(1))
+  writeChartSnapshot(storage, 'session-c', 90, layoutWithLine(2))
+  assert.equal(shouldResetChartOnRewind(storage, 'session-c', 90, 60), false)
+  writeChartSnapshot(storage, 'session-c', 120, layoutWithLine(3, [{ id: 'd2', type: 'LineToolRectangle', points: [], state: {} }]))
+  assert.equal(shouldResetChartOnRewind(storage, 'session-c', 120, 90), true)
+  assert.equal(shouldResetChartOnRewind(storage, 'session-c', 60, 50), true)
+  assert.equal(shouldResetChartOnRewind(storage, 'session-empty', 90, 60), false)
 })
 
 test('workspace settings adapter persists favorites and toolbar positions while filtering out session-only keys', () => {

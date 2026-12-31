@@ -6,7 +6,7 @@ import { canUseReplayMutationView, mergeReplayMutationView, replayMutationEvents
 import { canUseReplayStepView, mergeReplayStepView } from './replayStepView.js'
 import { canUseReplayHistoryView, historyEventSequences, mergeReplayHistoryView } from './replayHistoryView.js'
 import { replayChartTail } from './replayChartWindow.js'
-import { readChartSnapshotCutoff } from './advancedChartStorage.js'
+import { shouldResetChartOnRewind } from './advancedChartStorage.js'
 import { scopedRead } from './scopedRead.js'
 import { NotificationSlot, NotificationSurface } from './Notifications.jsx'
 import { hasPendingPropReplayEvents, syncPropReplayEvents } from './propReplaySync.js'
@@ -350,12 +350,12 @@ export default function ReplayWorkspace({ workspace, query }) {
       }
       const viewCursor = Number(payload.view_cursor_index ?? payload.payload.cursor_index)
       // Native saved drawings belong to their cutoff. Only reset the iframe when
-      // rewinding actually crosses back past a different saved drawing snapshot.
+      // rewinding crosses a snapshot whose user drawings actually differ.
       if (chartView.current?.record_id === payload.record_id && Number(payload.cutoff_timestamp) < Number(chartView.current.cutoff_timestamp)) {
         const key = `tw:advanced-chart:v1:${workspace}:${payload.record_id}:${payload.payload.dataset_id}`
-        const prevSnapCutoff = readChartSnapshotCutoff(localStorage, key, Number(chartView.current.cutoff_timestamp))
-        const nextSnapCutoff = readChartSnapshotCutoff(localStorage, key, Number(payload.cutoff_timestamp))
-        if (prevSnapCutoff !== nextSnapCutoff) setChartReset(current => current + 1)
+        if (shouldResetChartOnRewind(localStorage, key, Number(chartView.current.cutoff_timestamp), Number(payload.cutoff_timestamp))) {
+          setChartReset(current => current + 1)
+        }
       }
       const stepTail = replayChartTail(chartView.current, payload)
       rememberSession(payload.record_id, true, viewCursor, payload.payload?.dataset_id)

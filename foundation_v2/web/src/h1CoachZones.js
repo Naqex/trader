@@ -328,11 +328,12 @@ export function createH1CoachHudOverlay({ getState, getPane, onToggleZones }) {
   function sync() {
     const state = getState(), info = getPane()
     if (!info || !state.visible) {
-      if (root) { root.hidden = true; lastSignature = '' }
+      if (root) { root.hidden = true; root.style.display = 'none'; lastSignature = '' }
       return
     }
     const el = ensureRoot(info)
     el.hidden = false
+    el.style.display = 'flex'
     // Right edge of chart-gui-wrapper already aligns flush with the left edge of the price axis.
     const rightPx = Math.max(6, Math.round(info.doc.documentElement.clientWidth - info.rect.right + 8))
     const topPx = Math.round(info.rect.top + 8)

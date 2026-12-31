@@ -213,22 +213,29 @@ export default function TradingViewReplayChart(props) {
         drawAutoZones()
         h1HudOverlay?.sync()
       }
+      const sameLoadedHour = h1FetchedFromDb && h1LoadedHour === hourBucket && h1Bars.length
       const forwardWithinWindow = h1FetchedFromDb && h1LastCutoff !== null && cutoffSec >= h1LastCutoff && hourBucket - h1LoadedHour <= 24
-      if (!forceFetch && forwardWithinWindow && h1Bars.length) {
+      if (!forceFetch && (sameLoadedHour || forwardWithinWindow) && h1Bars.length) {
         if (hourBucket > h1LoadedHour) {
           h1Bars = mergeH1Bars(h1Bars, aggregateM1RowsToH1Bars(state.rows, cutoffSec))
           h1LoadedHour = hourBucket
-          h1LastCutoff = cutoffSec
-          updateContext()
+        }
+        h1RequestSeq++
+        h1Loading = false
+        h1Error = false
+        h1LastCutoff = cutoffSec
+        if (refreshKey === lastH1RefreshKey) {
+          drawAutoZones()
+          h1HudOverlay?.sync()
           return
         }
-        h1LastCutoff = cutoffSec
-        if (refreshKey === lastH1RefreshKey) return
         updateContext()
         return
       }
-      // Instant local H1 seed from already-loaded M1 rows so startup never waits on DB.
-      if (!h1Bars.length && state.rows?.length) {
+      // Instant local H1 seed (or causal slice of already-loaded bars) so HUD never lags behind a rewind/startup.
+      if (h1Bars.length) {
+        updateContext()
+      } else if (state.rows?.length) {
         const seeded = aggregateM1RowsToH1Bars(state.rows, cutoffSec)
         if (seeded.length) {
           h1Bars = seeded
@@ -638,6 +645,7 @@ export default function TradingViewReplayChart(props) {
         chart.onVisibleRangeChanged?.().subscribe(null, () => {
           if (latest.current.levels) orderOverlay?.sync()
           sessionLabelsOverlay?.scheduleSync()
+          h1HudOverlay?.sync()
         })
         chart.onChartTypeChanged().subscribe(null, () => { publishHeader(); scheduleSave() })
         publishHeader()
@@ -687,7 +695,13 @@ export default function TradingViewReplayChart(props) {
     if (!item) { liveAdapter.current?.update(rows, seconds); return }
     item.syncReplayClockDisplay?.()
     if (!(marketMode === 'live' ? item.adapter.update(rows, seconds) : item.adapter.update(rows, cutoff, props.stepTail))) { item.historyReader?.reset(); item.chart.resetData() }
-    item.chart.dataReady(() => { if (item === instance.current) { item.refresh(); item.refreshH1Coach?.() } })
+    item.refreshH1Coach?.()
+    item.chart.dataReady(() => {
+      if (item !== instance.current) return
+      item.refresh()
+      item.refreshH1Coach?.()
+      requestAnimationFrame(() => { if (item === instance.current) item.refreshH1Coach?.() })
+    })
   }, [rows, cutoff, props.stepTail, seconds])
   useEffect(() => {
     const item = instance.current
