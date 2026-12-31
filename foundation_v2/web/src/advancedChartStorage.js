@@ -47,6 +47,15 @@ export function createAdvancedChartSettingsAdapter(storage, key) {
   }
 }
 
+export function readChartSnapshotCutoff(storage, key, cutoff) {
+  try {
+    const snapshots = JSON.parse(storage.getItem(key) || '[]')
+    if (!Array.isArray(snapshots)) return null
+    const best = snapshots.filter(item => item.version === 1 && Number.isFinite(item.cutoff) && item.cutoff <= cutoff && item.layout).sort((a, b) => b.cutoff - a.cutoff)[0]
+    return best ? best.cutoff : null
+  } catch { return null }
+}
+
 export function readChartSnapshot(storage, key, cutoff) {
   const snapshots = JSON.parse(storage.getItem(key) || '[]')
   if (!Array.isArray(snapshots)) return undefined

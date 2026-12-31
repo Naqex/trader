@@ -6,6 +6,7 @@ import { canUseReplayMutationView, mergeReplayMutationView, replayMutationEvents
 import { canUseReplayStepView, mergeReplayStepView } from './replayStepView.js'
 import { canUseReplayHistoryView, historyEventSequences, mergeReplayHistoryView } from './replayHistoryView.js'
 import { replayChartTail } from './replayChartWindow.js'
+import { readChartSnapshotCutoff } from './advancedChartStorage.js'
 import { scopedRead } from './scopedRead.js'
 import { NotificationSlot, NotificationSurface } from './Notifications.jsx'
 import { hasPendingPropReplayEvents, syncPropReplayEvents } from './propReplaySync.js'
@@ -311,13 +312,17 @@ export default function ReplayWorkspace({ workspace, query }) {
       const historyDelta = base?.record_id === targetSessionId && options.advanceIntervalSeconds
         && targetCursor === base.view_cursor_index && canUseReplayHistoryView(base)
       const knownHistorical = base?.record_id === targetSessionId && targetCursor !== null && Number.isSafeInteger(base.canonical_cursor_index) && targetCursor < base.canonical_cursor_index
-      const useHeadView = !historyDelta && !knownHistorical && !options.advanceIntervalSeconds && options.cutoffTimestamp === undefined && !propMode
+      const useCheckpointView = !historyDelta && !propMode && (knownHistorical || options.cutoffTimestamp !== undefined || Boolean(options.advanceIntervalSeconds))
+      const useHeadView = !historyDelta && !useCheckpointView && !knownHistorical && !options.advanceIntervalSeconds && options.cutoffTimestamp === undefined && !propMode
+      const useCompactView = useCheckpointView || useHeadView
       if (historyDelta) {
         params.set('response_view', 'history-v1')
         params.set('expected_revision', String(base.revision))
         params.set('base_cursor_index', String(base.view_cursor_index))
         params.set('base_cutoff_timestamp', String(base.cutoff_timestamp))
         params.set('base_event_sequences', JSON.stringify(historyEventSequences(base)))
+      } else if (useCheckpointView) {
+        params.set('response_view', 'checkpoint-v1')
       } else if (useHeadView) {
         params.set('response_view', 'head-v1')
       }
@@ -326,8 +331,8 @@ export default function ReplayWorkspace({ workspace, query }) {
       try {
         response = await scopedRead(`/api/v2/replay/sessions/${encodeURIComponent(targetSessionId)}${suffix}`, workspace, controller.signal)
       } catch (error) {
-        if (!useHeadView || error.status !== 422 || controller.signal.aborted) throw error
-        // Fallback transparently for historical cursors, multi-asset, or Prop sessions.
+        if (!useCompactView || error.status !== 422 || controller.signal.aborted) throw error
+        // Fallback transparently for non-compact revisions, multi-asset, or Prop sessions.
         params.delete('response_view')
         const fallbackSuffix = params.size ? `?${params}` : ''
         response = await scopedRead(`/api/v2/replay/sessions/${encodeURIComponent(targetSessionId)}${fallbackSuffix}`, workspace, controller.signal)
@@ -344,9 +349,14 @@ export default function ReplayWorkspace({ workspace, query }) {
         return
       }
       const viewCursor = Number(payload.view_cursor_index ?? payload.payload.cursor_index)
-      // Native saved drawings belong to their cutoff. Rewind restores a safe
-      // snapshot; forward playback keeps the widget and viewport intact.
-      if (chartView.current?.record_id === payload.record_id && Number(payload.cutoff_timestamp) < Number(chartView.current.cutoff_timestamp)) setChartReset(current => current + 1)
+      // Native saved drawings belong to their cutoff. Only reset the iframe when
+      // rewinding actually crosses back past a different saved drawing snapshot.
+      if (chartView.current?.record_id === payload.record_id && Number(payload.cutoff_timestamp) < Number(chartView.current.cutoff_timestamp)) {
+        const key = `tw:advanced-chart:v1:${workspace}:${payload.record_id}:${payload.payload.dataset_id}`
+        const prevSnapCutoff = readChartSnapshotCutoff(localStorage, key, Number(chartView.current.cutoff_timestamp))
+        const nextSnapCutoff = readChartSnapshotCutoff(localStorage, key, Number(payload.cutoff_timestamp))
+        if (prevSnapCutoff !== nextSnapCutoff) setChartReset(current => current + 1)
+      }
       const stepTail = replayChartTail(chartView.current, payload)
       rememberSession(payload.record_id, true, viewCursor, payload.payload?.dataset_id)
       setBranchCursor(payload.historical_view ? Math.max(0, viewCursor) : Math.max(0, viewCursor - 1))

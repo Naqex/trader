@@ -536,8 +536,14 @@ async fn invoke(
             tx.commit().await.map_err(|_| ApiError::database())?;
             return Ok(Json(result).into_response());
         }
-        if tail.is_empty() && q.get("response_view").is_some_and(|v| v == "head-v1") {
-            if q.contains_key("advance_interval_seconds") || q.contains_key("cutoff_timestamp") {
+        if tail.is_empty()
+            && q.get("response_view")
+                .is_some_and(|v| v == "head-v1" || v == "checkpoint-v1")
+        {
+            let checkpoint_mode = q.get("response_view").is_some_and(|v| v == "checkpoint-v1");
+            if !checkpoint_mode
+                && (q.contains_key("advance_interval_seconds") || q.contains_key("cutoff_timestamp"))
+            {
                 return Err(bad("head-v1 only supports the current replay cursor"));
             }
             let record = load_record_inner(&tx, &scope.workspace_id, id, false, false).await?;
@@ -546,24 +552,32 @@ async fn invoke(
                 || p["session_kind"] == "prop_challenge"
                 || p["prop_session_id"].is_string()
             {
-                return Err(bad("head-v1 only supports standalone single-asset replay"));
+                return Err(bad(
+                    "compact replay view only supports standalone single-asset replay",
+                ));
             }
-            if let Some(requested) = qint(&q, "cursor_index")? {
-                if requested != integer(p, "cursor_index")? {
-                    return Err(bad("head-v1 only supports the current replay cursor"));
+            if !checkpoint_mode {
+                if let Some(requested) = qint(&q, "cursor_index")? {
+                    if requested != integer(p, "cursor_index")? {
+                        return Err(bad("head-v1 only supports the current replay cursor"));
+                    }
                 }
-            }
-            let mut result =
-                view_inner(&tx, &state, &scope.workspace_id, record, &q, false, None).await?;
-            if !result["payload"]["execution"].is_null() {
-                if let Some(obj) = result["payload"]["execution"].as_object_mut() {
-                    obj.remove("ledger");
+                let mut result =
+                    view_inner(&tx, &state, &scope.workspace_id, record, &q, false, None).await?;
+                if !result["payload"]["execution"].is_null() {
+                    if let Some(obj) = result["payload"]["execution"].as_object_mut() {
+                        obj.remove("ledger");
+                    }
+                    result["execution_ledger_mode"] = json!("omitted");
                 }
-                result["execution_ledger_mode"] = json!("omitted");
+                if let Some(obj) = result.as_object_mut() {
+                    obj.remove("history_view_version");
+                }
+                tx.commit().await.map_err(|_| ApiError::database())?;
+                return Ok(Json(result).into_response());
             }
-            if let Some(obj) = result.as_object_mut() {
-                obj.remove("history_view_version");
-            }
+            let result =
+                compact_checkpoint_view(&tx, &state, &scope.workspace_id, id, record, &q).await?;
             tx.commit().await.map_err(|_| ApiError::database())?;
             return Ok(Json(result).into_response());
         }
@@ -1118,6 +1132,133 @@ pub async fn view(
 ) -> Result<Value, ApiError> {
     view_inner(tx, state, workspace, record, q, false, None).await
 }
+fn apply_checkpoint_event(
+    execution: &mut Value,
+    event: &Value,
+    target_cursor: i64,
+) -> Result<(), ApiError> {
+    if event["cursor_index"].as_i64() != Some(target_cursor) {
+        return Err(bad("checkpoint event cursor does not match requested cursor"));
+    }
+    let details = &event["details"];
+    let (position, pending) = if details.is_object()
+        && details.get("open_position").is_some()
+        && details.get("pending_market_order").is_some()
+    {
+        (
+            details["open_position"].clone(),
+            details["pending_market_order"].clone(),
+        )
+    } else if event["open_positions"].as_i64() == Some(0)
+        && event["pending_orders"].as_i64() == Some(0)
+    {
+        (Value::Null, Value::Null)
+    } else {
+        return Err(bad("checkpoint event lacks position snapshot details"));
+    };
+    let obj = execution
+        .as_object_mut()
+        .ok_or_else(|| bad("invalid execution head for checkpoint view"))?;
+    obj.remove("ledger");
+    obj.insert("cursor_index".into(), json!(target_cursor));
+    obj.insert("event_sequence".into(), event["sequence"].clone());
+    obj.insert("balance".into(), event["balance"].clone());
+    obj.insert("floating_pl".into(), event["floating_pl"].clone());
+    obj.insert("equity".into(), event["equity"].clone());
+    obj.insert("position".into(), position);
+    obj.insert("pending_market_order".into(), pending);
+    if obj.contains_key("evaluation_quality")
+        && let Some(quality) = event.get("evaluation_quality")
+    {
+        obj.insert("evaluation_quality".into(), quality.clone());
+    }
+    Ok(())
+}
+
+async fn compact_checkpoint_view(
+    tx: &Transaction<'_>,
+    state: &AppState,
+    workspace: &str,
+    id: &str,
+    mut record: Value,
+    q: &HashMap<String, String>,
+) -> Result<Value, ApiError> {
+    let rev = integer(&record, "revision")?;
+    let dataset = text(&record["payload"], "dataset_id")?.to_owned();
+    let canonical = integer(&record["payload"], "cursor_index")?;
+    let m = snapshot_manifest(tx, workspace, &dataset).await?;
+    let total = integer(&m, "row_count")?;
+    if canonical < 0 || canonical >= total {
+        return Err(internal("replay cursor exceeds immutable dataset"));
+    }
+    let requested = qint(q, "cursor_index")?;
+    let interval = qint(q, "advance_interval_seconds")?;
+    let cutoff = qint(q, "cutoff_timestamp")?;
+    let mut cursor = requested.unwrap_or(canonical);
+    if let Some(cutoff) = cutoff {
+        if requested.is_some() || interval.is_some() {
+            return Err(bad("choose a UTC cutoff or a cursor/interval"));
+        }
+        let path = text(&m, "artifact_path")?.to_owned();
+        let sha = text(&m, "artifact_sha256")?.to_owned();
+        cursor = read(state, move |r| {
+            r.find_cursor(&path, &sha, canonical as usize, cutoff)
+        })
+        .await? as i64;
+    }
+    if cursor < 0 || cursor > canonical {
+        return Err(bad("view cursor cannot exceed current replay cursor"));
+    }
+    if interval.is_some() {
+        cursor = step_window(state, &m, cursor, 1, interval, canonical)
+            .await?
+            .1;
+    }
+    let mut q_resolved = HashMap::new();
+    q_resolved.insert("cursor_index".into(), cursor.to_string());
+    if cursor == canonical || record["payload"]["execution"].is_null() {
+        let mut result =
+            view_inner(tx, state, workspace, record, &q_resolved, false, None).await?;
+        if !result["payload"]["execution"].is_null() {
+            if let Some(obj) = result["payload"]["execution"].as_object_mut() {
+                obj.remove("ledger");
+            }
+            result["execution_ledger_mode"] = json!("omitted");
+        }
+        if let Some(obj) = result.as_object_mut() {
+            obj.remove("history_view_version");
+        }
+        return Ok(result);
+    }
+    let prefix = crate::replay_storage::load_prefix(tx, workspace, id, rev, &dataset)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| bad("checkpoint-v1 requires compact execution storage"))?;
+    let row = tx
+        .query_opt(
+            "SELECT event_json FROM replay_execution_events WHERE workspace_id=$1 AND record_id=$2 AND dataset_id=$3 AND sequence<=$4 AND (event_json->>'cursor_index')::bigint<=$5 ORDER BY sequence DESC LIMIT 1",
+            &[&workspace, &id, &dataset, &prefix.event_sequence(), &cursor],
+        )
+        .await
+        .map_err(|_| ApiError::database())?
+        .ok_or_else(|| bad("checkpoint event unavailable"))?;
+    let event: Value = row.get("event_json");
+    apply_checkpoint_event(&mut record["payload"]["execution"], &event, cursor)?;
+    record["payload"]["cursor_index"] = json!(cursor);
+    let mut result =
+        view_inner(tx, state, workspace, record, &q_resolved, false, Some(canonical)).await?;
+    if let Some(obj) = result.as_object_mut() {
+        obj.insert("execution_ledger_mode".into(), json!("omitted"));
+        obj.insert(
+            "canonical_execution_event_sequence".into(),
+            json!(prefix.event_sequence()),
+        );
+        obj.remove("history_view_version");
+        obj.remove("step_view_version");
+    }
+    Ok(result)
+}
+
 async fn view_inner(
     tx: &Transaction<'_>,
     state: &AppState,
@@ -2543,6 +2684,25 @@ async fn step_view_response(
 #[cfg(test)]
 mod response_view_tests {
     use super::*;
+
+    #[test]
+    fn apply_checkpoint_event_handles_open_and_flat_events() {
+        let mut head = json!({"cursor_index": 20, "event_sequence": 5, "ledger": [{"sequence": 1}], "balance": "100", "floating_pl": "0", "equity": "100", "open_positions": 0, "pending_orders": 0, "position": null, "pending_market_order": null});
+        let mark = json!({"sequence": 3, "cursor_index": 18, "virtual_time_utc": 1000, "balance": "99", "floating_pl": "2", "equity": "101", "open_positions": 1, "pending_orders": 0, "evaluation_quality": "full_for_declared_model", "details": {"open_position": {"id": "p1"}, "pending_market_order": null}});
+        apply_checkpoint_event(&mut head, &mark, 18).unwrap();
+        assert!(head.get("ledger").is_none());
+        assert_eq!(head["event_sequence"], 3);
+        assert_eq!(head["equity"], "101");
+        assert_eq!(head["position"]["id"], "p1");
+        assert!(head.get("virtual_time_utc").is_none());
+
+        let flat_close = json!({"sequence": 4, "cursor_index": 19, "virtual_time_utc": 1060, "balance": "102", "floating_pl": "0", "equity": "102", "open_positions": 0, "pending_orders": 0, "details": {"closed_position": {"id": "p1"}}});
+        apply_checkpoint_event(&mut head, &flat_close, 19).unwrap();
+        assert!(head["position"].is_null());
+        assert_eq!(head["balance"], "102");
+
+        assert!(apply_checkpoint_event(&mut head, &flat_close, 20).is_err());
+    }
 
     #[test]
     fn historical_save_baseline_survives_full_and_compact_payload_paths() {

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createAdvancedReplayDatafeed, replayBars, replayResolution } from '../src/advancedReplayDatafeed.js'
-import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChartSnapshot, writeChartSnapshot } from '../src/advancedChartStorage.js'
+import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChartSnapshot, readChartSnapshotCutoff, writeChartSnapshot } from '../src/advancedChartStorage.js'
 import { readReplayPlaybackPrefs, writeReplayPlaybackPrefs } from '../src/legacyReplayModel.js'
 import { collectSessionLabelMarks, isIntradayResolution, tradingSessionBandIndex } from '../src/tradingSessionsIndicator.js'
 
@@ -119,6 +119,10 @@ test('saved drawings/layouts stay scoped and snapshots from later cutoffs cannot
   writeChartSnapshot(storage, 'session-a', 60, { drawing: 'earlier' })
   writeChartSnapshot(storage, 'session-a', 90, { drawing: 'later' })
   assert.equal(readChartSnapshot(storage, 'session-a', 59), undefined)
+  assert.equal(readChartSnapshotCutoff(storage, 'session-a', 59), null)
+  assert.equal(readChartSnapshotCutoff(storage, 'session-a', 70), 60)
+  assert.equal(readChartSnapshotCutoff(storage, 'session-a', 85), 60)
+  assert.equal(readChartSnapshotCutoff(storage, 'session-a', 90), 90)
   assert.deepEqual(readChartSnapshot(storage, 'session-a', 70), { drawing: 'earlier' })
   assert.deepEqual(readChartSnapshot(storage, 'session-a', 90), { drawing: 'later' })
   assert.equal(readChartSnapshot(storage, 'session-b', 100), undefined)
