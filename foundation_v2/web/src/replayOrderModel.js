@@ -88,6 +88,7 @@ export function orderLevels(replay, draft, scalperPreview = null, closeableRefer
   const targets = active?.take_profits?.map(target => ({ id:target.target_id, price:Number(target.price), quantity:target.quantity })) || []
   return { targets, ...Object.fromEntries(targets.map(target => [`target:${target.id}`,target.price])), entry, reference: finiteNumber(closeableReference) ?? entry, stop, target, ghostStop, ghostTarget, quantity: active?.quantity || draft.quantity, side, state: pendingOrder && !execution?.position && !execution?.pending_market_order ? 'submitting' : modified ? 'edit' : execution?.position ? 'position' : active ? 'queued' : 'draft',
     orderType: execution?.pending_market_order?.order_type || draft.orderType || 'market', floating: execution?.position ? execution.floating_pl : null, currency: costs?.account_ccy || spec?.account_ccy,
+    quoteAsk: finiteNumber(quotes?.ask), quoteBid: finiteNumber(quotes?.bid),
     originalQuantity: active?.original_quantity ?? active?.quantity, realizedPnl: active?.realized_pnl ?? '0',
     partialCloseSupported: replay?.execution_capabilities?.partial_close === true,
     quantityMin: spec?.quantity_min, quantityStep: spec?.quantity_step, assetClass: spec?.asset_class,

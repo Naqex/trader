@@ -61,7 +61,29 @@ export function orderLabel(levels, kind, price, theme, t) {
   return { text: compact ? name : text, detail: text, compact, ghost, color, borderColor, lineColor: entry && levels.side === 'BUY' ? palette.orderEntryPrice : borderColor, textColor: entry ? levels.side === 'SELL' ? palette.orderSellText : palette.orderBuyText : color }
 }
 
+export function canDragEntry(levels) {
+  return levels?.state === 'queued' && ['limit', 'stop'].includes(levels?.orderType)
+}
+
 export function protectionError(levels, kind, price) {
+  if (kind === 'entry') {
+    if (!canDragEntry(levels) || !(price > 0)) return 'Chỉ dời được giá vào lệnh chờ Limit/Stop.'
+    const buy = levels.side === 'BUY'
+    const quote = buy ? Number(levels.quoteAsk) : Number(levels.quoteBid)
+    const below = buy === (levels.orderType === 'limit')
+    if (quote > 0 && (below ? price >= quote : price <= quote)) {
+      return below ? 'Giá lệnh này phải thấp hơn giá thị trường hiện tại.' : 'Giá lệnh này phải cao hơn giá thị trường hiện tại.'
+    }
+    const stop = Number(levels.stop)
+    if (stop > 0 && (buy ? price <= stop : price >= stop)) {
+      return buy ? 'Giá vào lệnh BUY phải cao hơn Stop Loss.' : 'Giá vào lệnh SELL phải thấp hơn Stop Loss.'
+    }
+    const targets = levels.targets?.length ? levels.targets.map(item => Number(item.price)) : (Number(levels.target) > 0 ? [Number(levels.target)] : [])
+    if (targets.some(target => target > 0 && (buy ? price >= target : price <= target))) {
+      return buy ? 'Giá vào lệnh BUY phải thấp hơn Take Profit.' : 'Giá vào lệnh SELL phải cao hơn Take Profit.'
+    }
+    return ''
+  }
   const reference = Number(levels?.reference ?? levels?.entry)
   if (!(reference > 0) || !(price > 0)) return 'Giá TP/SL không hợp lệ.'
   const buy = levels.side === 'BUY'

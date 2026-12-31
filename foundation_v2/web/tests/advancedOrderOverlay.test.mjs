@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { orderScale, orderMarkerColumns, readOrderPriceScale } from '../src/advancedOrderOverlay.js'
-import { formatRiskReward, orderLabel, orderPriceColor, protectionError, protectionProfit, protectionRiskReward } from '../src/replayOrderLabels.js'
+import { canDragEntry, formatRiskReward, orderLabel, orderPriceColor, protectionError, protectionProfit, protectionRiskReward } from '../src/replayOrderLabels.js'
 import { orderLevels } from '../src/replayOrderModel.js'
 
 const levels = { entry: 1.1, reference: 1.101, side: 'BUY', quantity: '.12', contractSize: 100000, quoteCurrency: 'USD', currency: 'USD', state: 'position', floating: '-3.12', stop: 1.09, target: 1.12 }
@@ -122,4 +122,20 @@ test('protection RR formats cleanly and disappears when stop is missing or at/be
   assert.equal(protectionRiskReward({ ...levels, stop: 1.1 }, 'target', 1.12), null)
   assert.equal(protectionRiskReward({ ...levels, stop: 1.102 }, 'target', 1.12), null)
   assert.equal(orderLabel({ ...levels, currency: 'EUR' }, 'target', 1.12, 'dark', s => s).text, 'TP · 2.0R')
+})
+
+test('pending Limit/Stop entries are draggable with side and bracket validation while filled positions stay locked', () => {
+  const queuedBuyLimit = { ...levels, state: 'queued', orderType: 'limit', entry: 1.095, quoteAsk: 1.100, quoteBid: 1.099, stop: 1.090, target: 1.110 }
+  assert.equal(canDragEntry(queuedBuyLimit), true)
+  assert.equal(canDragEntry({ ...queuedBuyLimit, orderType: 'stop' }), true)
+  assert.equal(canDragEntry({ ...queuedBuyLimit, orderType: 'market' }), false)
+  assert.equal(canDragEntry(levels), false)
+  assert.equal(protectionError(queuedBuyLimit, 'entry', 1.097), '')
+  assert.notEqual(protectionError(queuedBuyLimit, 'entry', 1.101), '')
+  assert.notEqual(protectionError(queuedBuyLimit, 'entry', 1.089), '')
+  assert.notEqual(protectionError(queuedBuyLimit, 'entry', 1.111), '')
+  assert.notEqual(protectionError(levels, 'entry', 1.101), '')
+  const queuedSellStop = { ...queuedBuyLimit, side: 'SELL', orderType: 'stop', entry: 1.095, stop: 1.105, target: 1.085 }
+  assert.equal(protectionError(queuedSellStop, 'entry', 1.092), '')
+  assert.notEqual(protectionError(queuedSellStop, 'entry', 1.100), '')
 })

@@ -385,7 +385,7 @@ export default function TradingViewReplayChart(props) {
         ...(saved ? { saved_data: saved } : {}),
         settings_adapter: settingsAdapter,
         custom_indicators_getter: PineJS => Promise.resolve(createTradingSessionsIndicators(PineJS)),
-        custom_css_url: '/chart-legacy.css?v=compact-0.3.0', favorites: { intervals: adapter.supported, chartTypes: ['Candles'] },
+        custom_css_url: '/chart-legacy.css?v=compact-0.3.1', favorites: { intervals: adapter.supported, chartTypes: ['Candles'] },
         header_widget_buttons_mode: 'adaptive',
         auto_save_delay: 1,
         enabled_features: ['seconds_resolution', 'items_favoriting'],
