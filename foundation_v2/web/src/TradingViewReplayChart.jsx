@@ -91,7 +91,7 @@ export default function TradingViewReplayChart(props) {
     let cancelled = false, layoutSave, historyReader, saveState = 'saved', restoringImports = false, importedShapes = [], autoZoneShapes = []
     let widget, adapter, chart, headerSlots, headerObserver, nativeHeader, chartReady = false, renderingOverlays = false, fittedLevels = '', reservedWidth = -1, chromeWidth = -1, chromeHeight = -1, resizeFrame = 0, publishFrame = 0
     let orderOverlay, sessionLabelsOverlay, h1HudOverlay, handleTimezoneChange
-    let h1Bars = [], h1LoadedHour = null, h1LastCutoff = null, h1FetchedFromDb = false, h1Loading = false, h1Error = false, h1ZonesEnabled = readH1ZonesEnabled(typeof localStorage !== 'undefined' ? localStorage : null, workspace), h1Context = null, h1RequestSeq = 0, h1FetchTimer = 0, lastAutoZoneSignature = '', lastH1RefreshKey = ''
+    let h1Bars = [], h1LoadedHour = null, h1LastCutoff = null, h1FetchedFromDb = false, h1Loading = false, h1Error = false, h1ZonesEnabled = readH1ZonesEnabled(typeof localStorage !== 'undefined' ? localStorage : null, workspace), h1Context = null, h1RequestSeq = 0, h1FetchTimer = 0, srcdocTimer = 0, lastAutoZoneSignature = '', lastH1RefreshKey = ''
     const lineByKind = new Map(), lineSignatures = new Map()
     const resizeChrome = () => {
       const frame = host.current?.querySelector('iframe'), canvas = host.current?.closest('.chart-canvas')
@@ -581,22 +581,33 @@ export default function TradingViewReplayChart(props) {
       })
       if (new URLSearchParams(window.location.search).get('chart_iframe') === 'srcdoc') {
         // v23 always navigates to blob:. Some embedded browsers cancel that
-        // navigation; load the same generated document with its original hash.
-        const frame = host.current?.querySelector('iframe')
-        if (!frame || !frame.src.startsWith('blob:')) throw new Error('Advanced Charts v23 iframe source is unavailable.')
-        const source = new URL(frame.src)
-        fetch(source.href.split('#')[0]).then(response => {
-          if (!response.ok) throw new Error('Advanced Charts iframe document could not be loaded.')
-          return response.text()
-        }).then(html => {
-          if (cancelled || !frame.isConnected) return
-          const hash = JSON.stringify(source.hash).replaceAll('<', '\\u003c')
-          frame.srcdoc = html.replace(/<head[^>]*>/i, head => `${head}<script>location.hash=${hash};</script>`)
-        }).catch(error => { if (!cancelled) { clearTimeout(loadingTimer); setStatus('error'); setMessage(String(error.message || error)) } })
+        // navigation; wait briefly for blob: (or an existing srcdoc) to avoid
+        // flashing an error during fast reloads or remounts.
+        const attachSrcdoc = (triesLeft = 10) => {
+          if (cancelled) return
+          const frames = host.current?.querySelectorAll('iframe') || []
+          const frame = frames[frames.length - 1]
+          if (frame?.srcdoc) return
+          if (frame?.src?.startsWith('blob:')) {
+            const source = new URL(frame.src)
+            fetch(source.href.split('#')[0]).then(response => {
+              if (!response.ok) throw new Error('Advanced Charts iframe document could not be loaded.')
+              return response.text()
+            }).then(html => {
+              if (cancelled || !frame.isConnected) return
+              const hash = JSON.stringify(source.hash).replaceAll('<', '\\u003c')
+              frame.srcdoc = html.replace(/<head[^>]*>/i, head => `${head}<script>location.hash=${hash};</script>`)
+            }).catch(error => { if (!cancelled) { clearTimeout(loadingTimer); setStatus('error'); setMessage(String(error.message || error)) } })
+            return
+          }
+          if (triesLeft > 0) { srcdocTimer = setTimeout(() => attachSrcdoc(triesLeft - 1), 25); return }
+          clearTimeout(loadingTimer); setStatus('error'); setMessage('Advanced Charts v23 iframe source is unavailable.')
+        }
+        attachSrcdoc()
       }
     }).catch(error => { if (!cancelled) { clearTimeout(loadingTimer); setStatus('error'); setMessage(String(error.message || error)) } })
     return () => {
-      cancelled = true; clearTimeout(h1FetchTimer); clearOrderHandles(); layoutSave?.dispose(); clearTimeout(loadingTimer); headerObserver?.disconnect(); cancelAnimationFrame(resizeFrame); cancelAnimationFrame(publishFrame); resizeFrame = 0; publishFrame = 0; nativeHeader?.ownerDocument.removeEventListener('keydown', saveShortcut, true); document.removeEventListener('keydown', saveShortcut, true); instance.current = null
+      cancelled = true; clearTimeout(h1FetchTimer); clearTimeout(srcdocTimer); clearOrderHandles(); layoutSave?.dispose(); clearTimeout(loadingTimer); headerObserver?.disconnect(); cancelAnimationFrame(resizeFrame); cancelAnimationFrame(publishFrame); resizeFrame = 0; publishFrame = 0; nativeHeader?.ownerDocument.removeEventListener('keydown', saveShortcut, true); document.removeEventListener('keydown', saveShortcut, true); instance.current = null
       if (handleTimezoneChange) {
         try { chart?.getTimezoneApi?.()?.onTimezoneChanged?.().unsubscribe(null, handleTimezoneChange) } catch { /* Widget teardown may already unsubscribe. */ }
       }
