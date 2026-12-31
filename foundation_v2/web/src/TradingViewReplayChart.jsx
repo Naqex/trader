@@ -153,20 +153,19 @@ export default function TradingViewReplayChart(props) {
         for (const zone of zones) {
           const endSec = Math.max(zone.startSec + 3600, cutoffSec)
           const color = zone.side === 'supply' ? '#f43f5e' : '#10b981'
-          const id = chart.createMultipointShape(
+          const borderColor = zone.side === 'supply' ? 'rgba(244, 63, 94, 0.65)' : 'rgba(16, 185, 129, 0.65)'
+          const baseOpts = { lock: true, disableSelection: true, disableSave: true, disableUndo: true, showInObjectsTree: false }
+          const fillId = chart.createMultipointShape(
             [{ time: zone.startSec, price: zone.top }, { time: endSec, price: zone.bottom }],
             {
+              ...baseOpts,
               shape: 'rectangle',
-              lock: true,
-              disableSelection: true,
-              disableSave: true,
-              disableUndo: true,
-              showInObjectsTree: false,
               overrides: {
-                // Hide native rectangle stroke so extendRight never leaves a vertical seam at cutoff.
+                // Keep rectangle fill borderless so extendRight never leaves a vertical seam at cutoff;
+                // draw crisp top, bottom, and left outer edges separately below.
                 color: 'rgba(0, 0, 0, 0)',
                 backgroundColor: color,
-                transparency: 84,
+                transparency: 88,
                 linewidth: 0,
                 extendRight: true,
                 fillBackground: true,
@@ -174,7 +173,27 @@ export default function TradingViewReplayChart(props) {
               },
             },
           )
-          if (id) autoZoneShapes.push(id)
+          if (fillId) autoZoneShapes.push(fillId)
+          for (const price of [zone.top, zone.bottom]) {
+            const rayId = chart.createShape(
+              { time: zone.startSec, price },
+              {
+                ...baseOpts,
+                shape: 'horizontal_ray',
+                overrides: { linecolor: borderColor, linewidth: 1, linestyle: 0, showPrice: false, showLabel: false },
+              },
+            )
+            if (rayId) autoZoneShapes.push(rayId)
+          }
+          const leftId = chart.createMultipointShape(
+            [{ time: zone.startSec, price: zone.top }, { time: zone.startSec, price: zone.bottom }],
+            {
+              ...baseOpts,
+              shape: 'trend_line',
+              overrides: { linecolor: borderColor, linewidth: 1, linestyle: 0, extendLeft: false, extendRight: false, showLabel: false },
+            },
+          )
+          if (leftId) autoZoneShapes.push(leftId)
         }
       } catch { /* Optional auto-zone overlay; ignore transient shape API errors. */ }
       finally { restoringImports = prev }
