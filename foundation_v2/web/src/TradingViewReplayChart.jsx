@@ -261,6 +261,23 @@ export default function TradingViewReplayChart(props) {
       else startFetch()
     }
     const clearOrderHandles = () => { clearAutoZones(); orderOverlay?.destroy(); orderOverlay = null; sessionLabelsOverlay?.destroy(); sessionLabelsOverlay = null; h1HudOverlay?.destroy(); h1HudOverlay = null }
+    const pinReplayClock = () => {
+      if (cancelled || marketMode === 'live') return
+      try {
+        const api = host.current?.querySelector('iframe')?.contentWindow?.ChartApiInstance
+        if (!api || api.__naqexReplayClockPinned) return
+        api.__naqexReplayClockPinned = true
+        api.serverTimeOffset = () => {
+          const cutoffSec = Number(latest.current.cutoff)
+          return Number.isFinite(cutoffSec) ? cutoffSec - Date.now() / 1000 : 0
+        }
+        api.getCurrentUTCTime = () => {
+          const cutoffSec = Number(latest.current.cutoff)
+          return Number.isFinite(cutoffSec) ? cutoffSec : Date.now() / 1000
+        }
+        api.serverTime = () => api.getCurrentUTCTime() * 1000
+      } catch { /* Cosmetic clock pin; ignore if library internals differ. */ }
+    }
     const orderPane = () => {
       const frame = host.current?.querySelector('iframe'), doc = frame?.contentDocument
       const priceScale = readOrderPriceScale(chart)
@@ -480,6 +497,7 @@ export default function TradingViewReplayChart(props) {
             clearTimeout(loadingTimer)
             setStatus('ready')
             chartReady = true
+            pinReplayClock()
             refreshH1Coach(true, 250)
             publishHeader()
             if (!saved) scheduleSave()
