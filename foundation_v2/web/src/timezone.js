@@ -65,6 +65,11 @@ export function dateRangeBoundary(date, end = false, timeZone = zone) {
   return new Date(dayBoundary(next, timeZone) - (end ? 1 : 0)).toISOString()
 }
 export const chartTimezone = () => zone === 'UTC' ? 'Etc/UTC' : zone === 'Asia/Saigon' ? 'Asia/Ho_Chi_Minh' : zone
+export function normalizeChartTimezone(value) {
+  if (value === 'Etc/UTC') return 'UTC'
+  if (value === 'Asia/Saigon') return 'Asia/Ho_Chi_Minh'
+  return validTimezone(value) ? value : null
+}
 
 export function instantToWall(value, timeZone = zone) {
   if (value === null || value === undefined || value === '') return ''

@@ -1,4 +1,4 @@
-import { chartTimezone } from './timezone.js'
+import { chartTimezone, getTimezone, normalizeChartTimezone, setTimezone } from './timezone.js'
 import { nativeChartPalette } from './nativeChartPalette.js'
 import { useTestingLocale } from './testingLocale.jsx'
 import { useEffect, useRef, useState } from 'react'
@@ -89,7 +89,7 @@ export default function TradingViewReplayChart(props) {
   useEffect(() => {
     let cancelled = false, layoutSave, historyReader, saveState = 'saved', restoringImports = false, importedShapes = []
     let widget, adapter, chart, headerSlots, headerObserver, nativeHeader, chartReady = false, renderingOverlays = false, fittedLevels = '', reservedWidth = -1, chromeWidth = -1, chromeHeight = -1, resizeFrame = 0, publishFrame = 0
-    let orderOverlay, sessionLabelsOverlay
+    let orderOverlay, sessionLabelsOverlay, handleTimezoneChange
     const lineByKind = new Map(), lineSignatures = new Map()
     const resizeChrome = () => {
       const frame = host.current?.querySelector('iframe'), canvas = host.current?.closest('.chart-canvas')
@@ -194,7 +194,14 @@ export default function TradingViewReplayChart(props) {
         const frame = host.current?.querySelector('iframe')
         if (frame) { frame.title = marketMode === 'live' ? `MT5 · ${symbol}` : t('Biểu đồ replay {symbol}', { symbol }); if (frame.contentDocument) frame.contentDocument.title = `Naqex Trader · ${symbol}` }
         chart = widget.activeChart()
-        chart.getTimezoneApi().setTimezone(chartTimezone())
+        const tzApi = chart.getTimezoneApi()
+        tzApi.setTimezone(chartTimezone())
+        handleTimezoneChange = next => {
+          if (cancelled) return
+          const normalized = normalizeChartTimezone(next)
+          if (normalized && normalized !== getTimezone()) setTimezone(normalized)
+        }
+        tzApi.onTimezoneChanged?.().subscribe(null, handleTimezoneChange)
         layoutSave = createChartSave({
           snapshot: callback => widget.save(callback),
           persist: (at, layout) => writeChartSnapshot(localStorage, storageKey, at, layout),
@@ -448,6 +455,9 @@ export default function TradingViewReplayChart(props) {
     }).catch(error => { if (!cancelled) { clearTimeout(loadingTimer); setStatus('error'); setMessage(String(error.message || error)) } })
     return () => {
       cancelled = true; clearOrderHandles(); layoutSave?.dispose(); clearTimeout(loadingTimer); headerObserver?.disconnect(); cancelAnimationFrame(resizeFrame); cancelAnimationFrame(publishFrame); resizeFrame = 0; publishFrame = 0; nativeHeader?.ownerDocument.removeEventListener('keydown', saveShortcut, true); document.removeEventListener('keydown', saveShortcut, true); instance.current = null
+      if (handleTimezoneChange) {
+        try { chart?.getTimezoneApi?.()?.onTimezoneChanged?.().unsubscribe(null, handleTimezoneChange) } catch { /* Widget teardown may already unsubscribe. */ }
+      }
       latest.current.onHeaderSlots?.(null)
       if (liveAdapter.current === adapter) liveAdapter.current = null
       adapter?.dispose(); historyReader?.dispose(); widget?.remove()
@@ -465,7 +475,11 @@ export default function TradingViewReplayChart(props) {
     const item = instance.current
     if (marketMode === 'live' && item && item.adapter.supported.includes(props.preferredInterval) && item.chart.resolution() !== props.preferredInterval) item.chart.setResolution(props.preferredInterval)
   }, [props.preferredInterval, marketMode])
-  useEffect(() => { instance.current?.chart.getTimezoneApi().setTimezone(chartTimezone()) }, [timezone])
+  useEffect(() => {
+    const tzApi = instance.current?.chart?.getTimezoneApi?.()
+    const target = chartTimezone()
+    if (tzApi && tzApi.getTimezone?.()?.id !== target) tzApi.setTimezone(target)
+  }, [timezone])
   useEffect(() => { instance.current?.refresh() }, [levels, orderEditable, props.orderCloseable, orderGeneration])
   useEffect(() => { if (closeTarget && closeTarget.generation !== orderGeneration && !closing) setCloseTarget(null) }, [orderGeneration, closeTarget, closing])
   useEffect(() => { instance.current?.importAnnotations() }, [drawings])
