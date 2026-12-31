@@ -8,6 +8,7 @@ import { createReplayChartWindowReader } from './replayChartWindow.js'
 import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChartSnapshot, writeChartSnapshot } from './advancedChartStorage.js'
 import { createChartSave } from './advancedChartSave.js'
 import { bindBrowserChartAnnotations } from './browserChartAnnotations.js'
+import { createTradingSessionsIndicators, TRADING_SESSIONS_STUDY_NAME } from './tradingSessionsIndicator.js'
 import ChartLoadingState from './ChartLoadingState.jsx'
 import { createAdvancedOrderOverlay, readOrderPriceScale } from './advancedOrderOverlay.js'
 import { orderPriceColor, orderKinds } from './replayOrderLabels.js'
@@ -176,6 +177,7 @@ export default function TradingViewReplayChart(props) {
         symbol, interval: restoredInterval, locale: locale.slice(0, 2), timezone: chartTimezone(), theme: theme === 'light' ? 'Light' : 'Dark', autosize: true,
         ...(saved ? { saved_data: saved } : {}),
         settings_adapter: settingsAdapter,
+        custom_indicators_getter: PineJS => Promise.resolve(createTradingSessionsIndicators(PineJS)),
         custom_css_url: '/chart-legacy.css?v=compact-0.3.0', favorites: { intervals: adapter.supported, chartTypes: ['Candles'] },
         header_widget_buttons_mode: 'adaptive',
         auto_save_delay: 1,
@@ -297,6 +299,19 @@ export default function TradingViewReplayChart(props) {
             widget.applyOverrides(paneAppearance(latest.current.theme))
             applyVolumeAppearance(widget, chart, latest.current.theme)
             hideDefaultVolumeStudies(chart)
+            // Seed the trading-sessions highlight once per workspace so users can remove it cleanly afterward.
+            const sessionsSeedKey = `tw:advanced-chart:sessions-seeded:v1:${workspace}`
+            try {
+              const alreadySeeded = localStorage.getItem(sessionsSeedKey) === '1'
+              const hasSessions = chart.getAllStudies().some(study => study.name === TRADING_SESSIONS_STUDY_NAME)
+              if (!alreadySeeded && !hasSessions) {
+                chart.createStudy(TRADING_SESSIONS_STUDY_NAME, true, false)
+                localStorage.setItem(sessionsSeedKey, '1')
+                scheduleSave()
+              } else if (!alreadySeeded && hasSessions) {
+                localStorage.setItem(sessionsSeedKey, '1')
+              }
+            } catch { /* Optional visual indicator seeding. */ }
             refresh(); importAnnotations()
             clearTimeout(loadingTimer)
             setStatus('ready')

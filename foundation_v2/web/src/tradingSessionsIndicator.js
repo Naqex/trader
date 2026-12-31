@@ -1,0 +1,78 @@
+export const TRADING_SESSIONS_STUDY_NAME = 'Trading Sessions (Á / Âu / Mỹ)'
+
+// Matches fixed UTC windows documented in ui/display-conventions.md:
+// Asia [00,07) VN 07-14 | London [07,13) VN 14-20 | Overlap [13,16) VN 20-23 | NY [16,22) VN 23-05.
+export function tradingSessionBandIndex(timestampMs, { showAsia = true, showLondon = true, showOverlap = true, showNewYork = true } = {}) {
+  if (!Number.isFinite(timestampMs)) return NaN
+  const hour = new Date(timestampMs).getUTCHours()
+  if (hour >= 0 && hour < 7) return showAsia ? 0 : NaN
+  if (hour >= 7 && hour < 13) return showLondon ? 1 : NaN
+  if (hour >= 13 && hour < 16) return showOverlap ? 2 : NaN
+  if (hour >= 16 && hour < 22) return showNewYork ? 3 : NaN
+  return NaN
+}
+
+export function createTradingSessionsIndicators(PineJS) {
+  return [
+    {
+      name: TRADING_SESSIONS_STUDY_NAME,
+      metainfo: {
+        _metainfoVersion: 51,
+        id: 'NaqexTradingSessions@tv-basicstudies-1',
+        name: TRADING_SESSIONS_STUDY_NAME,
+        description: TRADING_SESSIONS_STUDY_NAME,
+        shortDescription: 'Sessions VN',
+        is_price_study: true,
+        isCustomIndicator: true,
+        format: { type: 'inherit' },
+        plots: [{ id: 'bg', type: 'bg_colorer', palette: 'sessionPalette' }],
+        palettes: {
+          sessionPalette: {
+            colors: {
+              0: { name: 'Á (07–14h VN)' },
+              1: { name: 'Âu (14–20h VN)' },
+              2: { name: 'Giao Âu–Mỹ (20–23h VN)' },
+              3: { name: 'Mỹ (23–05h VN)' },
+            },
+            valToIndex: { 0: 0, 1: 1, 2: 2, 3: 3 },
+          },
+        },
+        inputs: [
+          { id: 'showAsia', name: 'Phiên Á (07:00–14:00 VN)', type: 'bool', defval: true },
+          { id: 'showLondon', name: 'Phiên Âu (14:00–20:00 VN)', type: 'bool', defval: true },
+          { id: 'showOverlap', name: 'Giao Âu–Mỹ (20:00–23:00 VN)', type: 'bool', defval: true },
+          { id: 'showNewYork', name: 'Phiên Mỹ (23:00–05:00 VN)', type: 'bool', defval: true },
+        ],
+        defaults: {
+          palettes: {
+            sessionPalette: {
+              colors: {
+                0: { color: '#64748B', width: 1, style: 0 },
+                1: { color: '#3B82F6', width: 1, style: 0 },
+                2: { color: '#F59E0B', width: 1, style: 0 },
+                3: { color: '#8B5CF6', width: 1, style: 0 },
+              },
+            },
+          },
+          styles: { bg: { transparency: 88, visible: true } },
+          inputs: { showAsia: true, showLondon: true, showOverlap: true, showNewYork: true },
+        },
+      },
+      constructor: function () {
+        this.main = function main(context, inputCallback) {
+          this._context = context
+          this._input = inputCallback
+          if (!PineJS.Std.isintraday(context)) return [NaN]
+          const timeMs = PineJS.Std.time(context)
+          const index = tradingSessionBandIndex(timeMs, {
+            showAsia: Boolean(this._input(0)),
+            showLondon: Boolean(this._input(1)),
+            showOverlap: Boolean(this._input(2)),
+            showNewYork: Boolean(this._input(3)),
+          })
+          return [index]
+        }
+      },
+    },
+  ]
+}
