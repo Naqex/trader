@@ -536,7 +536,8 @@ async fn invoke(
             tx.commit().await.map_err(|_| ApiError::database())?;
             return Ok(Json(result).into_response());
         }
-        let record = load_record(&tx, &scope.workspace_id, id, false).await?;
+        let hydrate = !matches!(tail.as_str(), "metadata" | "chart-window" | "tick-data");
+        let record = load_record_inner(&tx, &scope.workspace_id, id, false, hydrate).await?;
         let result = match tail.as_str() {
             "metadata" => metadata(&tx, &scope.workspace_id, &record).await?,
             "chart-window" => chart(&tx, &state, &scope.workspace_id, &record, &q).await?,
@@ -663,13 +664,13 @@ async fn identities(
     })
 }
 async fn metadata(
-    _tx: &Transaction<'_>,
+    tx: &Transaction<'_>,
     workspace: &str,
     record: &Value,
 ) -> Result<Value, ApiError> {
     let p = &record["payload"];
     let execution = &p["execution"];
-    let cutoff = p
+    let mut cutoff = p
         .get("replay_clock_utc")
         .cloned()
         .filter(|v| !v.is_null())
@@ -680,6 +681,22 @@ async fn metadata(
                 .map(|e| e["virtual_time_utc"].clone())
         })
         .unwrap_or(Value::Null);
+    if cutoff.is_null() && !execution.is_null() {
+        if let (Some(id), Some(rev), Some(dataset)) = (
+            record["record_id"].as_str(),
+            record["revision"].as_i64(),
+            execution["dataset_id"].as_str(),
+        ) {
+            if let Some(prefix) = crate::replay_storage::load_prefix(tx, workspace, id, rev, dataset)
+                .await
+                .map_err(internal)?
+            {
+                if let Some(ts) = prefix.last_event().and_then(|e| e.get("virtual_time_utc")) {
+                    cutoff = ts.clone();
+                }
+            }
+        }
+    }
     let mut config = Map::new();
     for key in [
         "dataset_id",
