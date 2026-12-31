@@ -12,6 +12,18 @@ export function tradingSessionBandIndex(timestampMs, { showAsia = true, showLond
   return NaN
 }
 
+export function tradingSessionStartMarks(prevBand, curBand) {
+  const isStart = target => curBand === target && prevBand !== target ? 1 : NaN
+  return [isStart(0), isStart(1), isStart(2), isStart(3)]
+}
+
+const SESSION_META = [
+  { id: 'asia', title: 'Nhãn Á', text: 'Á 07–14h', color: '#475569' },
+  { id: 'london', title: 'Nhãn Âu', text: 'Âu 14–20h', color: '#2563EB' },
+  { id: 'overlap', title: 'Nhãn Âu–Mỹ', text: 'Âu–Mỹ 20–23h', color: '#D97706' },
+  { id: 'ny', title: 'Nhãn Mỹ', text: 'Mỹ 23–05h', color: '#7C3AED' },
+]
+
 export function createTradingSessionsIndicators(PineJS) {
   return [
     {
@@ -25,7 +37,14 @@ export function createTradingSessionsIndicators(PineJS) {
         is_price_study: true,
         isCustomIndicator: true,
         format: { type: 'inherit' },
-        plots: [{ id: 'bg', type: 'bg_colorer', palette: 'sessionPalette' }],
+        plots: [
+          { id: 'bg', type: 'bg_colorer', palette: 'sessionPalette' },
+          ...SESSION_META.map(item => ({ id: item.id, type: 'shapes' })),
+        ],
+        styles: Object.fromEntries(SESSION_META.map(item => [
+          item.id,
+          { title: item.title, text: item.text, histogramBase: 0, joinPoints: false, isHidden: false },
+        ])),
         palettes: {
           sessionPalette: {
             colors: {
@@ -54,7 +73,21 @@ export function createTradingSessionsIndicators(PineJS) {
               },
             },
           },
-          styles: { bg: { transparency: 88, visible: true } },
+          styles: {
+            bg: { transparency: 88, visible: true },
+            ...Object.fromEntries(SESSION_META.map(item => [
+              item.id,
+              {
+                plottype: 'shape_label_down',
+                location: 'Top',
+                color: item.color,
+                textColor: '#F8FAFC',
+                transparency: 20,
+                size: 'tiny',
+                visible: true,
+              },
+            ])),
+          },
           inputs: { showAsia: true, showLondon: true, showOverlap: true, showNewYork: true },
         },
       },
@@ -62,7 +95,7 @@ export function createTradingSessionsIndicators(PineJS) {
         this.main = function main(context, inputCallback) {
           this._context = context
           this._input = inputCallback
-          if (!PineJS.Std.isintraday(context)) return [NaN]
+          if (!PineJS.Std.isintraday(context)) return [NaN, NaN, NaN, NaN, NaN]
           const timeMs = PineJS.Std.time(context)
           const index = tradingSessionBandIndex(timeMs, {
             showAsia: Boolean(this._input(0)),
@@ -70,7 +103,9 @@ export function createTradingSessionsIndicators(PineJS) {
             showOverlap: Boolean(this._input(2)),
             showNewYork: Boolean(this._input(3)),
           })
-          return [index]
+          const bandVar = context.new_var(index)
+          const prevBand = bandVar.get(1)
+          return [index, ...tradingSessionStartMarks(prevBand, index)]
         }
       },
     },

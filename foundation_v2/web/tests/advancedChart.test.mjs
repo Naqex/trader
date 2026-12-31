@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createAdvancedReplayDatafeed, replayBars, replayResolution } from '../src/advancedReplayDatafeed.js'
 import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChartSnapshot, writeChartSnapshot } from '../src/advancedChartStorage.js'
 import { readReplayPlaybackPrefs, writeReplayPlaybackPrefs } from '../src/legacyReplayModel.js'
-import { tradingSessionBandIndex } from '../src/tradingSessionsIndicator.js'
+import { tradingSessionBandIndex, tradingSessionStartMarks } from '../src/tradingSessionsIndicator.js'
 
 const rows = Array.from({ length: 12 }, (_, index) => ({ timestamp: 1704067200 + index * 60, open: 1 + index / 100, high: 1.1 + index / 100, low: .9 + index / 100, close: 1.01 + index / 100, volume: index + 1 }))
 const adapter = (prefix = rows.slice(0, 6)) => createAdvancedReplayDatafeed({ symbol: 'EURUSD', seconds: 60, tickSize: .00001, rows: prefix, cutoff: prefix.at(-1).timestamp })
@@ -191,4 +191,10 @@ test('trading sessions indicator maps fixed UTC hours to VN bands and honors tog
   assert.equal(tradingSessionBandIndex(utcHour(21)), 3)
   assert.ok(Number.isNaN(tradingSessionBandIndex(utcHour(22))))
   assert.ok(Number.isNaN(tradingSessionBandIndex(utcHour(7), { showLondon: false })))
+  assert.deepEqual(tradingSessionStartMarks(NaN, 0), [1, NaN, NaN, NaN])
+  assert.deepEqual(tradingSessionStartMarks(0, 0), [NaN, NaN, NaN, NaN])
+  assert.deepEqual(tradingSessionStartMarks(0, 1), [NaN, 1, NaN, NaN])
+  assert.deepEqual(tradingSessionStartMarks(1, 2), [NaN, NaN, 1, NaN])
+  assert.deepEqual(tradingSessionStartMarks(2, 3), [NaN, NaN, NaN, 1])
+  assert.deepEqual(tradingSessionStartMarks(3, NaN), [NaN, NaN, NaN, NaN])
 })

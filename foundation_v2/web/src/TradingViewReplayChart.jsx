@@ -299,17 +299,16 @@ export default function TradingViewReplayChart(props) {
             widget.applyOverrides(paneAppearance(latest.current.theme))
             applyVolumeAppearance(widget, chart, latest.current.theme)
             hideDefaultVolumeStudies(chart)
-            // Seed the trading-sessions highlight once per workspace so users can remove it cleanly afterward.
-            const sessionsSeedKey = `tw:advanced-chart:sessions-seeded:v1:${workspace}`
+            // Seed/upgrade the trading-sessions highlight once per workspace so users can remove it cleanly afterward.
+            const sessionsSeedKey = `tw:advanced-chart:sessions-seeded:v2:${workspace}`
             try {
               const alreadySeeded = localStorage.getItem(sessionsSeedKey) === '1'
-              const hasSessions = chart.getAllStudies().some(study => study.name === TRADING_SESSIONS_STUDY_NAME)
-              if (!alreadySeeded && !hasSessions) {
+              const existingSessions = chart.getAllStudies().filter(study => study.name === TRADING_SESSIONS_STUDY_NAME)
+              if (!alreadySeeded) {
+                for (const oldStudy of existingSessions) chart.removeEntity(oldStudy.id)
                 chart.createStudy(TRADING_SESSIONS_STUDY_NAME, true, false)
                 localStorage.setItem(sessionsSeedKey, '1')
                 scheduleSave()
-              } else if (!alreadySeeded && hasSessions) {
-                localStorage.setItem(sessionsSeedKey, '1')
               }
             } catch { /* Optional visual indicator seeding. */ }
             refresh(); importAnnotations()
