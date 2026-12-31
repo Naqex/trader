@@ -67,8 +67,9 @@ test('analyzeH1Context detects uptrend, caps spike wicks, filters broken zones, 
   assert.equal(ctx.trend.direction, 'up')
   assert.ok(ctx.zones.length <= 3)
   assert.ok(ctx.nearestSupply)
-  // Spike wick capped at 15 pip above bodyTop (1.2458 + 0.0015 = 1.2473).
+  // Long 30-pip wick caps at 15 pip anchored to the actual swing high (1.2473 -> 1.2488).
   assert.ok(Math.abs((ctx.nearestSupply.zone.top - ctx.nearestSupply.zone.bottom) / ctx.pip - 15) < 1e-6)
+  assert.ok(Math.abs(ctx.nearestSupply.zone.top - 1.2488) < 1e-6)
   assert.equal(ctx.nearestSupply.zone.cappedSpike, true)
   // Broken swing highs (1.2420, 1.2442) must never appear as intact supply.
   assert.ok(ctx.zones.filter(z => z.side === 'supply').every(z => z.top > 1.2451))

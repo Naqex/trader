@@ -138,7 +138,8 @@ function buildZone(side, swing, pip) {
     let bottom = bodyTop
     let cappedSpike = false
     if (top - bottom > maxWidth) {
-      top = bodyTop + maxWidth
+      // Anchor to the actual swing tip so peaks like 1.2540 stay inside the zone.
+      bottom = top - maxWidth
       cappedSpike = true
     } else if (top - bottom < minWidth) {
       bottom = top - minWidth
@@ -149,7 +150,7 @@ function buildZone(side, swing, pip) {
   let top = bodyBottom
   let cappedSpike = false
   if (top - bottom > maxWidth) {
-    bottom = bodyBottom - maxWidth
+    top = bottom + maxWidth
     cappedSpike = true
   } else if (top - bottom < minWidth) {
     top = bottom + minWidth
