@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createAdvancedReplayDatafeed, replayBars, replayResolution } from '../src/advancedReplayDatafeed.js'
 import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChartSnapshot, writeChartSnapshot } from '../src/advancedChartStorage.js'
 import { readReplayPlaybackPrefs, writeReplayPlaybackPrefs } from '../src/legacyReplayModel.js'
-import { collectSessionLabelMarks, isIntradayResolution, tradingSessionBandIndex, tradingSessionSlot } from '../src/tradingSessionsIndicator.js'
+import { collectSessionLabelMarks, isIntradayResolution, tradingSessionBandIndex } from '../src/tradingSessionsIndicator.js'
 
 const rows = Array.from({ length: 12 }, (_, index) => ({ timestamp: 1704067200 + index * 60, open: 1 + index / 100, high: 1.1 + index / 100, low: .9 + index / 100, close: 1.01 + index / 100, volume: index + 1 }))
 const adapter = (prefix = rows.slice(0, 6)) => createAdvancedReplayDatafeed({ symbol: 'EURUSD', seconds: 60, tickSize: .00001, rows: prefix, cutoff: prefix.at(-1).timestamp })
@@ -179,38 +179,64 @@ test('firstDataRequest ignores to===cutoff so boundary candles are never dropped
   item.dispose()
 })
 
-test('trading sessions indicator maps fixed UTC hours to VN bands and honors toggles', () => {
-  const utcHour = h => Date.UTC(2014, 10, 5, h, 0, 0)
-  assert.equal(tradingSessionBandIndex(utcHour(0)), 0)
-  assert.equal(tradingSessionBandIndex(utcHour(6)), 0)
-  assert.equal(tradingSessionBandIndex(utcHour(7)), 1)
-  assert.equal(tradingSessionBandIndex(utcHour(12)), 1)
-  assert.equal(tradingSessionBandIndex(utcHour(13)), 2)
-  assert.equal(tradingSessionBandIndex(utcHour(15)), 2)
-  assert.equal(tradingSessionBandIndex(utcHour(16)), 3)
-  assert.equal(tradingSessionBandIndex(utcHour(21)), 3)
-  assert.ok(Number.isNaN(tradingSessionBandIndex(utcHour(22))))
-  assert.ok(Number.isNaN(tradingSessionBandIndex(utcHour(7), { showLondon: false })))
-  assert.equal(tradingSessionSlot(utcHour(22)), 4)
-  assert.equal(tradingSessionSlot(utcHour(23)), 4)
-  assert.ok(Number.isNaN(tradingSessionSlot(utcHour(7), { showLondon: false })))
+test('trading sessions indicator maps fixed UTC hours to VN bands, drops break label, and adapts to zoom width', () => {
+  const utcHour = (day, h) => Date.UTC(2014, 10, day, h, 0, 0)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 0)), 0)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 6)), 0)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 7)), 1)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 12)), 1)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 13)), 2)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 15)), 2)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 16)), 3)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 21)), 3)
+  assert.ok(Number.isNaN(tradingSessionBandIndex(utcHour(5, 22))))
+  assert.ok(Number.isNaN(tradingSessionBandIndex(utcHour(5, 7), { showLondon: false })))
   assert.equal(isIntradayResolution('15'), true)
   assert.equal(isIntradayResolution('60'), true)
   assert.equal(isIntradayResolution('1D'), false)
   assert.equal(isIntradayResolution('W'), false)
-  const samples = [
-    { x: 0, timeMs: utcHour(21) },
-    { x: 40, timeMs: utcHour(21) },
-    { x: 80, timeMs: utcHour(22) },
-    { x: 100, timeMs: utcHour(23) },
-    { x: 160, timeMs: Date.UTC(2014, 10, 6, 0, 0, 0) },
-    { x: 170, timeMs: Date.UTC(2014, 10, 6, 7, 0, 0) },
-    { x: 240, timeMs: Date.UTC(2014, 10, 6, 13, 0, 0) },
+
+  // Zoomed in: full labels, daily break (22:00 UTC / 05:00 VN) unlabeled.
+  const wide = [
+    { x: 0, timeMs: utcHour(5, 21) },
+    { x: 40, timeMs: utcHour(5, 22) },
+    { x: 100, timeMs: utcHour(6, 0) },
+    { x: 240, timeMs: utcHour(6, 7) },
+    { x: 360, timeMs: utcHour(6, 13) },
+    { x: 450, timeMs: utcHour(6, 16) },
+    { x: 560, timeMs: utcHour(6, 22) },
   ]
-  const marks = collectSessionLabelMarks(samples, {}, 56)
-  assert.deepEqual(marks.map(m => [m.x, m.text]), [
-    [80, 'Nghỉ 05h'],
-    [160, 'Á 07h'],
-    [240, 'Âu–Mỹ 20h'],
+  assert.deepEqual(collectSessionLabelMarks(wide, {}, 600).map(m => [m.x, m.text]), [
+    [100, 'Á 07h'],
+    [240, 'Âu 14h'],
+    [360, 'Âu–Mỹ 20h'],
+    [450, 'Mỹ 23h'],
   ])
+
+  // Medium zoom: labels step down cleanly to fit inside each band without overlapping.
+  const medium = [
+    { x: 0, timeMs: utcHour(5, 22) },
+    { x: 40, timeMs: utcHour(6, 0) },
+    { x: 80, timeMs: utcHour(6, 7) },
+    { x: 120, timeMs: utcHour(6, 13) },
+    { x: 150, timeMs: utcHour(6, 16) },
+    { x: 190, timeMs: utcHour(6, 22) },
+  ]
+  assert.deepEqual(collectSessionLabelMarks(medium, {}, 240).map(m => [m.x, m.text]), [
+    [40, 'Á'],
+    [80, 'Âu'],
+    [120, 'ÂM'],
+    [150, 'Mỹ'],
+  ])
+
+  // Far zoom: bands too narrow (< 24-32px) hide text cleanly so only color bands remain.
+  const far = [
+    { x: 0, timeMs: utcHour(5, 22) },
+    { x: 10, timeMs: utcHour(6, 0) },
+    { x: 24, timeMs: utcHour(6, 7) },
+    { x: 36, timeMs: utcHour(6, 13) },
+    { x: 44, timeMs: utcHour(6, 16) },
+    { x: 56, timeMs: utcHour(6, 22) },
+  ]
+  assert.deepEqual(collectSessionLabelMarks(far, {}, 120), [])
 })

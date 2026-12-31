@@ -2,6 +2,7 @@ export const TRADING_SESSIONS_STUDY_NAME = 'Trading Sessions (Á / Âu / Mỹ)'
 
 // Matches fixed UTC windows documented in ui/display-conventions.md:
 // Asia [00,07) VN 07-14 | London [07,13) VN 14-20 | Overlap [13,16) VN 20-23 | NY [16,22) VN 23-05.
+// 22:00-00:00 UTC (05:00-07:00 VN) stays unshaded and unlabeled as the daily break.
 export function tradingSessionBandIndex(timestampMs, { showAsia = true, showLondon = true, showOverlap = true, showNewYork = true } = {}) {
   if (!Number.isFinite(timestampMs)) return NaN
   const hour = new Date(timestampMs).getUTCHours()
@@ -12,45 +13,81 @@ export function tradingSessionBandIndex(timestampMs, { showAsia = true, showLond
   return NaN
 }
 
-// 0..3 = Asia/London/Overlap/NY, 4 = Outside session (22:00-00:00 UTC = 05:00-07:00 VN).
-export function tradingSessionSlot(timestampMs, options) {
-  if (!Number.isFinite(timestampMs)) return NaN
-  const band = tradingSessionBandIndex(timestampMs, options)
-  if (!Number.isNaN(band)) return band
-  const hour = new Date(timestampMs).getUTCHours()
-  return hour >= 22 && hour < 24 ? 4 : NaN
-}
-
+// Conservative pixel budgets (10px semi-bold + 10px horizontal padding + 4px gap)
+// so badges step down before clipping or bleeding across the next session edge.
 export const TRADING_SESSION_META = [
-  { slot: 0, id: 'asia', text: 'Á 07h', color: '#475569' },
-  { slot: 1, id: 'london', text: 'Âu 14h', color: '#2563EB' },
-  { slot: 2, id: 'overlap', text: 'Âu–Mỹ 20h', color: '#D97706' },
-  { slot: 3, id: 'ny', text: 'Mỹ 23h', color: '#7C3AED' },
-  { slot: 4, id: 'off', text: 'Nghỉ 05h', color: '#334155' },
+  {
+    slot: 0, id: 'asia', color: '#475569', priority: 2,
+    tiers: [{ text: 'Á 07h', minWidth: 48 }, { text: 'Á', minWidth: 24 }],
+  },
+  {
+    slot: 1, id: 'london', color: '#2563EB', priority: 1,
+    tiers: [{ text: 'Âu 14h', minWidth: 54 }, { text: 'Âu', minWidth: 30 }],
+  },
+  {
+    slot: 2, id: 'overlap', color: '#D97706', priority: 1,
+    tiers: [{ text: 'Âu–Mỹ 20h', minWidth: 74 }, { text: 'Âu–Mỹ', minWidth: 48 }, { text: 'ÂM', minWidth: 28 }],
+  },
+  {
+    slot: 3, id: 'ny', color: '#7C3AED', priority: 2,
+    tiers: [{ text: 'Mỹ 23h', minWidth: 54 }, { text: 'Mỹ', minWidth: 32 }],
+  },
 ]
 
-// Scans left-to-right pixel/timestamp pairs from TradingView's public time scale
-// and emits start-of-session marks aligned to each band's left edge.
-export function collectSessionLabelMarks(samples, options = {}, minGapPx = 56) {
-  const marks = []
+function pickSessionTier(meta, spanPx) {
+  for (const tier of meta.tiers) {
+    if (spanPx >= tier.minWidth) return tier
+  }
+  return null
+}
+
+// Scans left-to-right pixel/timestamp pairs from TradingView's public time scale,
+// measures each session band's pixel width to the next boundary, picks the longest
+// label that fits inside its band, and resolves any tight-zoom collisions by priority
+// (London & Overlap before Asia & NY).
+export function collectSessionLabelMarks(samples, options = {}, viewportWidth = Infinity) {
+  const segments = []
   let prevSlot = null
   let prevTime = null
-  let lastX = -Infinity
   for (const sample of samples) {
     if (!sample || !Number.isFinite(sample.x) || !Number.isFinite(sample.timeMs)) continue
     if (sample.timeMs === prevTime) continue
     prevTime = sample.timeMs
-    const slot = tradingSessionSlot(sample.timeMs, options)
-    if (prevSlot !== null && !Number.isNaN(slot) && slot !== prevSlot && sample.x - lastX >= minGapPx) {
-      const meta = TRADING_SESSION_META[slot]
-      if (meta) {
-        marks.push({ x: Math.round(sample.x), ...meta })
-        lastX = sample.x
-      }
+    const slot = tradingSessionBandIndex(sample.timeMs, options)
+    if (prevSlot !== null && slot !== prevSlot) {
+      if (segments.length) segments[segments.length - 1].endX = sample.x
+      if (!Number.isNaN(slot)) segments.push({ slot, startX: sample.x, endX: viewportWidth })
     }
     prevSlot = slot
   }
-  return marks
+
+  const candidates = []
+  for (const seg of segments) {
+    const meta = TRADING_SESSION_META[seg.slot]
+    if (!meta) continue
+    const endX = Number.isFinite(seg.endX) ? seg.endX : viewportWidth
+    const spanPx = Math.max(0, endX - seg.startX)
+    const tier = pickSessionTier(meta, spanPx)
+    if (!tier) continue
+    candidates.push({
+      x: Math.round(seg.startX),
+      left: seg.startX,
+      right: seg.startX + tier.minWidth,
+      slot: meta.slot,
+      text: tier.text,
+      color: meta.color,
+      priority: meta.priority,
+    })
+  }
+
+  candidates.sort((a, b) => a.priority - b.priority || a.left - b.left)
+  const kept = []
+  for (const item of candidates) {
+    const collides = kept.some(other => item.left < other.right && item.right > other.left)
+    if (!collides) kept.push(item)
+  }
+  kept.sort((a, b) => a.x - b.x)
+  return kept.map(({ x, slot, text, color }) => ({ x, slot, text, color }))
 }
 
 export function isIntradayResolution(resolution) {
@@ -128,8 +165,8 @@ export function createSessionLabelsOverlay({ getChart, getPane }) {
       if (!Number.isFinite(raw)) continue
       samples.push({ x, timeMs: Math.abs(raw) < 1e12 ? raw * 1000 : raw })
     }
-    const marks = collectSessionLabelMarks(samples, readSessionInputs(study))
-    const signature = `${width}|${info.height}|${marks.map(m => `${m.x}:${m.slot}`).join(',')}`
+    const marks = collectSessionLabelMarks(samples, readSessionInputs(study), width)
+    const signature = `${width}|${info.height}|${marks.map(m => `${m.x}:${m.slot}:${m.text}`).join(',')}`
     if (signature === lastSignature) return
     lastSignature = signature
     el.textContent = ''
