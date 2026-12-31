@@ -536,6 +536,37 @@ async fn invoke(
             tx.commit().await.map_err(|_| ApiError::database())?;
             return Ok(Json(result).into_response());
         }
+        if tail.is_empty() && q.get("response_view").is_some_and(|v| v == "head-v1") {
+            if q.contains_key("advance_interval_seconds") || q.contains_key("cutoff_timestamp") {
+                return Err(bad("head-v1 only supports the current replay cursor"));
+            }
+            let record = load_record_inner(&tx, &scope.workspace_id, id, false, false).await?;
+            let p = &record["payload"];
+            if p["asset_states"].is_object()
+                || p["session_kind"] == "prop_challenge"
+                || p["prop_session_id"].is_string()
+            {
+                return Err(bad("head-v1 only supports standalone single-asset replay"));
+            }
+            if let Some(requested) = qint(&q, "cursor_index")? {
+                if requested != integer(p, "cursor_index")? {
+                    return Err(bad("head-v1 only supports the current replay cursor"));
+                }
+            }
+            let mut result =
+                view_inner(&tx, &state, &scope.workspace_id, record, &q, false, None).await?;
+            if !result["payload"]["execution"].is_null() {
+                if let Some(obj) = result["payload"]["execution"].as_object_mut() {
+                    obj.remove("ledger");
+                }
+                result["execution_ledger_mode"] = json!("omitted");
+            }
+            if let Some(obj) = result.as_object_mut() {
+                obj.remove("history_view_version");
+            }
+            tx.commit().await.map_err(|_| ApiError::database())?;
+            return Ok(Json(result).into_response());
+        }
         let hydrate = !matches!(tail.as_str(), "metadata" | "chart-window" | "tick-data");
         let record = load_record_inner(&tx, &scope.workspace_id, id, false, hydrate).await?;
         let result = match tail.as_str() {

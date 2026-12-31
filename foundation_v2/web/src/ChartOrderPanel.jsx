@@ -197,7 +197,7 @@ export function useChartOrder({ workspace, replay, dataset, ready, blocked, clos
       const nextExecution = nextReplay.payload.execution
       if (endpoint === 'orders/quick') {
         const position = nextExecution?.position
-        if (!position) throw new Error(nextExecution?.ledger?.at(-2)?.details?.reason === 'insufficient_research_margin' ? 'Không đủ margin để mở vị thế.' : 'Không mở được vị thế.')
+        if (!position) throw new Error((nextExecution?.ledger ?? nextExecution?.recent_events)?.at(-2)?.details?.reason === 'insufficient_research_margin' ? 'Không đủ margin để mở vị thế.' : 'Không mở được vị thế.')
         setNotice({ kind: 'ok', order: { status: 'executed', side, symbol: nextExecution.instrument_spec?.instrument_id || '-', quantity: String(position.quantity), price: String(position.entry_fill) } })
         return true
       }

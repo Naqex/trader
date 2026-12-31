@@ -71,7 +71,8 @@ function assertForwardWindow(current, response, rows) {
 export function mergeReplayStepView(current, response, scope) {
   assertIdentity(current, response, scope)
   const baseSequence = current.payload.execution?.event_sequence ?? 0
-  const baseLedger = current.payload.execution?.ledger || []
+  const omittedLedger = current.execution_ledger_mode === 'omitted' && current.payload.execution != null
+  const baseLedger = omittedLedger ? [] : (current.payload.execution?.ledger || [])
   if (response.schema_version === undefined) {
     // A full response is a compatibility result, never a reason to repeat the command.
     if (!object(response.payload) || response.payload.dataset_id !== current.payload.dataset_id
@@ -80,9 +81,9 @@ export function mergeReplayStepView(current, response, scope) {
     assertForwardWindow(current, response, response.visible_rows)
     const execution = response.payload.execution, ledger = execution?.ledger || []
     if (!canUseReplayMutationView(response) || (execution == null) !== (current.payload.execution == null)
-        || (execution && (execution.schema_version !== current.payload.execution.schema_version
+        || (execution && !omittedLedger && (execution.schema_version !== current.payload.execution.schema_version
           || ledger.length < baseLedger.length || !baseLedger.every((event, index) => sameValue(event, ledger[index]))))) throw invalid()
-    const appendedEvents = ledger.slice(baseLedger.length)
+    const appendedEvents = omittedLedger ? ledger.slice(baseSequence) : ledger.slice(baseLedger.length)
     if (appendedEvents.some((event, index) => !object(event) || event.sequence !== baseSequence + index + 1
         || event.replay_session_id !== current.record_id || event.branch_id !== current.payload.branch_id
         || event.dataset_id !== current.payload.dataset_id || event.dataset_sha256 !== current.dataset_sha256
@@ -144,7 +145,7 @@ export function mergeReplayStepView(current, response, scope) {
   const visibleRows = current.visible_rows.concat(rows).slice(-WINDOW_ROWS)
   let execution = null
   if (executionWasInitialized) {
-    execution = { ...head, ledger: baseLedger.concat(events) }
+    execution = omittedLedger ? { ...head } : { ...head, ledger: baseLedger.concat(events) }
     for (const key of ['instrument_spec', 'cost_model']) {
       const previous = current.payload.execution[key]
       if (previous !== undefined && sameValue(previous, execution[key])) execution[key] = previous
@@ -154,6 +155,7 @@ export function mergeReplayStepView(current, response, scope) {
     execution_capabilities: response.execution_capabilities ?? current.execution_capabilities,
     view_cursor_index: cursor, canonical_cursor_index: cursor, cutoff_timestamp: timestamp,
     historical_view: false, has_future_rows: response.has_future_rows, execution_view_status: response.execution_view_status,
+    ...(omittedLedger ? { execution_ledger_mode: 'omitted' } : {}),
     visible_row_start: response.visible_row_start, visible_row_count: response.visible_row_count,
     visible_rows: visibleRows, execution_events: events,
     payload: { ...current.payload, ...patch, execution } }

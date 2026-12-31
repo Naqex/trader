@@ -310,15 +310,28 @@ export default function ReplayWorkspace({ workspace, query }) {
       const base = chartView.current
       const historyDelta = base?.record_id === targetSessionId && options.advanceIntervalSeconds
         && targetCursor === base.view_cursor_index && canUseReplayHistoryView(base)
+      const knownHistorical = base?.record_id === targetSessionId && targetCursor !== null && Number.isSafeInteger(base.canonical_cursor_index) && targetCursor < base.canonical_cursor_index
+      const useHeadView = !historyDelta && !knownHistorical && !options.advanceIntervalSeconds && options.cutoffTimestamp === undefined && !propMode
       if (historyDelta) {
         params.set('response_view', 'history-v1')
         params.set('expected_revision', String(base.revision))
         params.set('base_cursor_index', String(base.view_cursor_index))
         params.set('base_cutoff_timestamp', String(base.cutoff_timestamp))
         params.set('base_event_sequences', JSON.stringify(historyEventSequences(base)))
+      } else if (useHeadView) {
+        params.set('response_view', 'head-v1')
       }
       const suffix = params.size ? `?${params}` : ''
-      const response = await scopedRead(`/api/v2/replay/sessions/${encodeURIComponent(targetSessionId)}${suffix}`, workspace, controller.signal)
+      let response
+      try {
+        response = await scopedRead(`/api/v2/replay/sessions/${encodeURIComponent(targetSessionId)}${suffix}`, workspace, controller.signal)
+      } catch (error) {
+        if (!useHeadView || error.status !== 422 || controller.signal.aborted) throw error
+        // Fallback transparently for historical cursors, multi-asset, or Prop sessions.
+        params.delete('response_view')
+        const fallbackSuffix = params.size ? `?${params}` : ''
+        response = await scopedRead(`/api/v2/replay/sessions/${encodeURIComponent(targetSessionId)}${fallbackSuffix}`, workspace, controller.signal)
+      }
       const result = await readJson(response)
       const payload = historyDelta ? mergeReplayHistoryView(base, result, { workspace, sessionId: targetSessionId }) : result
       if (controller.signal.aborted) return
@@ -344,7 +357,7 @@ export default function ReplayWorkspace({ workspace, query }) {
     } finally {
       if (sessionRequest.current === controller) sessionRequest.current = null
     }
-  }, [rememberSession, workspace])
+  }, [propMode, rememberSession, workspace])
 
   const createSession = useCallback(async () => {
     if (actionLock.current) return
@@ -419,6 +432,7 @@ export default function ReplayWorkspace({ workspace, query }) {
         setState({ status: 'error', payload: null, error: 'Cursor replay trong URL không hợp lệ.' })
         return
       }
+      lastResolvedLocation.current = `${requestedSession}:${requestedCursorParam ?? ''}`
       loadSession(requestedSession, requestedCursor)
       return
     }
