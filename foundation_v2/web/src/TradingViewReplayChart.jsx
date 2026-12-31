@@ -163,10 +163,11 @@ export default function TradingViewReplayChart(props) {
               disableUndo: true,
               showInObjectsTree: false,
               overrides: {
-                color,
+                // Hide native rectangle stroke so extendRight never leaves a vertical seam at cutoff.
+                color: 'rgba(0, 0, 0, 0)',
                 backgroundColor: color,
-                transparency: 90,
-                linewidth: 1,
+                transparency: 84,
+                linewidth: 0,
                 extendRight: true,
                 fillBackground: true,
                 showLabel: false,
