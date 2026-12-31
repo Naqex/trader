@@ -65,6 +65,15 @@ export function aggregateM1RowsToH1Bars(rows, cutoffSec) {
   return sorted
 }
 
+// Appends newly closed H1 bars onto the cached 96-bar window in memory so stepping
+// forward across hour boundaries never triggers a full PostgreSQL reload.
+export function mergeH1Bars(existing, incoming, maxBars = 96) {
+  const byTime = new Map()
+  for (const bar of existing || []) if (bar && Number.isFinite(bar.time)) byTime.set(bar.time, bar)
+  for (const bar of incoming || []) if (bar && Number.isFinite(bar.time)) byTime.set(bar.time, bar)
+  return [...byTime.values()].sort((a, b) => a.time - b.time).slice(-maxBars)
+}
+
 // Excludes any bar still forming at cutoff (zero look-ahead / zero repaint mid-hour).
 export function closedH1Bars(bars, cutoffSec) {
   const cutoffMs = Number(cutoffSec) * 1000

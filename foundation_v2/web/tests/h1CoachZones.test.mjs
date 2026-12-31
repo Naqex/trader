@@ -5,6 +5,7 @@ import {
   analyzeH1Context,
   closedH1Bars,
   distanceToZonePips,
+  mergeH1Bars,
   pipUnitFromTickSize,
   sessionWindowStatus,
 } from '../src/h1CoachZones.js'
@@ -94,4 +95,17 @@ test('aggregateM1RowsToH1Bars skips leading partial hour and trailing forming ho
   const h1 = aggregateM1RowsToH1Bars(rows, base + 7200 + 900)
   assert.equal(h1.length, 1)
   assert.deepEqual(h1[0], { time: (base + 3600) * 1000, open: 1.21, high: 1.26, low: 1.20, close: 1.24 })
+})
+
+test('mergeH1Bars keeps older H1 history while appending newly closed bars without duplicates', () => {
+  const older = makeSeries([[1.20, 1.21, 1.19, 1.20], [1.20, 1.22, 1.19, 1.21]])
+  const newer = [
+    { time: START + H1, open: 1.20, high: 1.23, low: 1.19, close: 1.22 },
+    { time: START + 2 * H1, open: 1.22, high: 1.24, low: 1.21, close: 1.23 },
+  ]
+  const merged = mergeH1Bars(older, newer, 96)
+  assert.equal(merged.length, 3)
+  assert.equal(merged[1].close, 1.22)
+  assert.equal(merged[2].close, 1.23)
+  assert.equal(mergeH1Bars(older, newer, 2).length, 2)
 })

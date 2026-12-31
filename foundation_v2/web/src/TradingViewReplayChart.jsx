@@ -9,7 +9,7 @@ import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChart
 import { createChartSave } from './advancedChartSave.js'
 import { bindBrowserChartAnnotations } from './browserChartAnnotations.js'
 import { createSessionLabelsOverlay, createTradingSessionsIndicators, TRADING_SESSIONS_STUDY_NAME } from './tradingSessionsIndicator.js'
-import { aggregateM1RowsToH1Bars, analyzeH1Context, createH1CoachHudOverlay, readH1ZonesEnabled, writeH1ZonesEnabled } from './h1CoachZones.js'
+import { aggregateM1RowsToH1Bars, analyzeH1Context, createH1CoachHudOverlay, mergeH1Bars, readH1ZonesEnabled, writeH1ZonesEnabled } from './h1CoachZones.js'
 import ChartLoadingState from './ChartLoadingState.jsx'
 import { createAdvancedOrderOverlay, readOrderPriceScale } from './advancedOrderOverlay.js'
 import { orderPriceColor, orderKinds } from './replayOrderLabels.js'
@@ -91,7 +91,7 @@ export default function TradingViewReplayChart(props) {
     let cancelled = false, layoutSave, historyReader, saveState = 'saved', restoringImports = false, importedShapes = [], autoZoneShapes = []
     let widget, adapter, chart, headerSlots, headerObserver, nativeHeader, chartReady = false, renderingOverlays = false, fittedLevels = '', reservedWidth = -1, chromeWidth = -1, chromeHeight = -1, resizeFrame = 0, publishFrame = 0
     let orderOverlay, sessionLabelsOverlay, h1HudOverlay, handleTimezoneChange
-    let h1Bars = [], h1LoadedHour = null, h1Loading = false, h1Error = false, h1ZonesEnabled = readH1ZonesEnabled(typeof localStorage !== 'undefined' ? localStorage : null, workspace), h1Context = null, h1RequestSeq = 0, h1FetchTimer = 0, lastAutoZoneSignature = '', lastH1RefreshKey = ''
+    let h1Bars = [], h1LoadedHour = null, h1LastCutoff = null, h1FetchedFromDb = false, h1Loading = false, h1Error = false, h1ZonesEnabled = readH1ZonesEnabled(typeof localStorage !== 'undefined' ? localStorage : null, workspace), h1Context = null, h1RequestSeq = 0, h1FetchTimer = 0, lastAutoZoneSignature = '', lastH1RefreshKey = ''
     const lineByKind = new Map(), lineSignatures = new Map()
     const resizeChrome = () => {
       const frame = host.current?.querySelector('iframe'), canvas = host.current?.closest('.chart-canvas')
@@ -193,7 +193,16 @@ export default function TradingViewReplayChart(props) {
         drawAutoZones()
         h1HudOverlay?.sync()
       }
-      if (!forceFetch && h1LoadedHour === hourBucket && h1Bars.length) {
+      const forwardWithinWindow = h1FetchedFromDb && h1LastCutoff !== null && cutoffSec >= h1LastCutoff && hourBucket - h1LoadedHour <= 24
+      if (!forceFetch && forwardWithinWindow && h1Bars.length) {
+        if (hourBucket > h1LoadedHour) {
+          h1Bars = mergeH1Bars(h1Bars, aggregateM1RowsToH1Bars(state.rows, cutoffSec))
+          h1LoadedHour = hourBucket
+          h1LastCutoff = cutoffSec
+          updateContext()
+          return
+        }
+        h1LastCutoff = cutoffSec
         if (refreshKey === lastH1RefreshKey) return
         updateContext()
         return
@@ -215,6 +224,8 @@ export default function TradingViewReplayChart(props) {
           if (cancelled || seq !== h1RequestSeq) return
           h1Bars = bars
           h1LoadedHour = hourBucket
+          h1LastCutoff = cutoffSec
+          h1FetchedFromDb = true
           h1Loading = false
           h1Error = false
           updateContext()
