@@ -38,6 +38,13 @@ export function timezoneOptionsAt(at = new Date(), zones = chartTimezones) {
   return zones.map(value => ({ value, label: `(${timezoneLabel(value, at)}) ${value.replaceAll('_', ' ')}`, searchText: value }))
 }
 const dateFormatters = new Map()
+const clockFormatters = new Map()
+export function formatClockTime(seconds, timeZone = zone) {
+  const sec = Number(seconds)
+  if (!Number.isFinite(sec)) return ''
+  if (!clockFormatters.has(timeZone)) clockFormatters.set(timeZone, new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }))
+  return clockFormatters.get(timeZone).format(sec * 1000)
+}
 export function zonedDateKey(value, timeZone = zone) {
   const date = value instanceof Date ? value : new Date(value)
   if (!Number.isFinite(date.getTime())) return ''

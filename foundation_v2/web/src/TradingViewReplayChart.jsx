@@ -1,4 +1,4 @@
-import { chartTimezone, getTimezone, normalizeChartTimezone, setTimezone } from './timezone.js'
+import { chartTimezone, formatClockTime, getTimezone, normalizeChartTimezone, setTimezone } from './timezone.js'
 import { nativeChartPalette } from './nativeChartPalette.js'
 import { useTestingLocale } from './testingLocale.jsx'
 import { useEffect, useRef, useState } from 'react'
@@ -261,22 +261,47 @@ export default function TradingViewReplayChart(props) {
       else startFetch()
     }
     const clearOrderHandles = () => { clearAutoZones(); orderOverlay?.destroy(); orderOverlay = null; sessionLabelsOverlay?.destroy(); sessionLabelsOverlay = null; h1HudOverlay?.destroy(); h1HudOverlay = null }
+    const syncReplayClockDisplay = () => {
+      if (cancelled || marketMode === 'live') return
+      try {
+        const doc = host.current?.querySelector('iframe')?.contentDocument
+        const btn = doc?.querySelector('[data-name="time-zone-menu"]')
+        if (!btn) return
+        const tz = normalizeChartTimezone(chart?.getTimezoneApi?.()?.getTimezone?.()?.id) || getTimezone()
+        const hhmmss = formatClockTime(latest.current.cutoff, tz)
+        if (!hhmmss) return
+        // TradingView updates this button on a 1s setInterval; rewrite only the HH:mm:ss
+        // prefix inside its existing text node so steps reflect immediately while preserving
+        // its own timezone suffix and React node identity.
+        const walker = doc.createTreeWalker(btn, 4)
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const text = node.nodeValue
+          if (text && /^\d{2}:\d{2}:\d{2}\s+\(/.test(text)) {
+            const next = text.replace(/^\d{2}:\d{2}:\d{2}/, hhmmss)
+            if (next !== text) node.nodeValue = next
+            break
+          }
+        }
+      } catch { /* Cosmetic clock sync; ignore if library DOM differs. */ }
+    }
     const pinReplayClock = () => {
       if (cancelled || marketMode === 'live') return
       try {
         const api = host.current?.querySelector('iframe')?.contentWindow?.ChartApiInstance
-        if (!api || api.__naqexReplayClockPinned) return
-        api.__naqexReplayClockPinned = true
-        api.serverTimeOffset = () => {
-          const cutoffSec = Number(latest.current.cutoff)
-          return Number.isFinite(cutoffSec) ? cutoffSec - Date.now() / 1000 : 0
+        if (api && !api.__naqexReplayClockPinned) {
+          api.__naqexReplayClockPinned = true
+          api.serverTimeOffset = () => {
+            const cutoffSec = Number(latest.current.cutoff)
+            return Number.isFinite(cutoffSec) ? cutoffSec - Date.now() / 1000 : 0
+          }
+          api.getCurrentUTCTime = () => {
+            const cutoffSec = Number(latest.current.cutoff)
+            return Number.isFinite(cutoffSec) ? cutoffSec : Date.now() / 1000
+          }
+          api.serverTime = () => api.getCurrentUTCTime() * 1000
         }
-        api.getCurrentUTCTime = () => {
-          const cutoffSec = Number(latest.current.cutoff)
-          return Number.isFinite(cutoffSec) ? cutoffSec : Date.now() / 1000
-        }
-        api.serverTime = () => api.getCurrentUTCTime() * 1000
       } catch { /* Cosmetic clock pin; ignore if library internals differ. */ }
+      syncReplayClockDisplay()
     }
     const orderPane = () => {
       const frame = host.current?.querySelector('iframe'), doc = frame?.contentDocument
@@ -373,6 +398,7 @@ export default function TradingViewReplayChart(props) {
           if (cancelled) return
           const normalized = normalizeChartTimezone(next)
           if (normalized && normalized !== getTimezone()) setTimezone(normalized)
+          setTimeout(syncReplayClockDisplay, 0)
         }
         tzApi.onTimezoneChanged?.().subscribe(null, handleTimezoneChange)
         layoutSave = createChartSave({
@@ -503,7 +529,7 @@ export default function TradingViewReplayChart(props) {
             if (!saved) scheduleSave()
           }).catch(error => { if (!cancelled) { clearTimeout(loadingTimer); setStatus('error'); setMessage(String(error.message || error)) } })
         }
-        instance.current = { widget, adapter, historyReader, chart, refresh, importAnnotations, refreshH1Coach, save, scheduleSave }
+        instance.current = { widget, adapter, historyReader, chart, refresh, importAnnotations, refreshH1Coach, syncReplayClockDisplay, save, scheduleSave }
         if (!(marketMode === 'live' ? adapter.update(latest.current.rows, latest.current.seconds) : adapter.update(latest.current.rows, latest.current.cutoff, latest.current.stepTail))) { historyReader?.reset(); chart.resetData() }
         // Panning keeps playback running; order drag handles pause separately.
         let replayHoverTimestamp = null
@@ -659,6 +685,7 @@ export default function TradingViewReplayChart(props) {
     const item = instance.current
     // Initial native history can be waiting for a newly selected timeframe before onChartReady.
     if (!item) { liveAdapter.current?.update(rows, seconds); return }
+    item.syncReplayClockDisplay?.()
     if (!(marketMode === 'live' ? item.adapter.update(rows, seconds) : item.adapter.update(rows, cutoff, props.stepTail))) { item.historyReader?.reset(); item.chart.resetData() }
     item.chart.dataReady(() => { if (item === instance.current) { item.refresh(); item.refreshH1Coach?.() } })
   }, [rows, cutoff, props.stepTail, seconds])
@@ -670,6 +697,7 @@ export default function TradingViewReplayChart(props) {
     const tzApi = instance.current?.chart?.getTimezoneApi?.()
     const target = chartTimezone()
     if (tzApi && tzApi.getTimezone?.()?.id !== target) tzApi.setTimezone(target)
+    setTimeout(() => instance.current?.syncReplayClockDisplay?.(), 0)
   }, [timezone])
   useEffect(() => { instance.current?.refresh() }, [levels, orderEditable, props.orderCloseable, orderGeneration])
   useEffect(() => { if (closeTarget && closeTarget.generation !== orderGeneration && !closing) setCloseTarget(null) }, [orderGeneration, closeTarget, closing])

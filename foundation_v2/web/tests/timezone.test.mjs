@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { dayBoundary, dateRangeBoundary, normalizeChartTimezone, setTimezone, zonedDateKey, instantToWall, wallToInstant, chartTimezones, timezoneOptionsAt } from '../src/timezone.js'
+import { dayBoundary, dateRangeBoundary, formatClockTime, normalizeChartTimezone, setTimezone, zonedDateKey, instantToWall, wallToInstant, chartTimezones, timezoneOptionsAt } from '../src/timezone.js'
 import { displayDate } from '../src/dateFormat.js'
 import { formatAmount } from '../src/moneyFormat.js'
 import { matchesSearch } from '../src/searchText.js'
@@ -55,4 +55,11 @@ test('chart timezone changes normalize to app-supported IANA names', () => {
   assert.equal(normalizeChartTimezone('Asia/Bangkok'), 'Asia/Bangkok')
   assert.equal(normalizeChartTimezone('exchange'), null)
   assert.equal(normalizeChartTimezone('Invalid/Zone'), null)
+})
+
+test('formatClockTime returns 24-hour HH:mm:ss for Replay clock sync', () => {
+  const sec = Date.parse('2014-11-18T17:00:05Z') / 1000
+  assert.equal(formatClockTime(sec, 'UTC'), '17:00:05')
+  assert.equal(formatClockTime(sec, 'Asia/Ho_Chi_Minh'), '00:00:05')
+  assert.equal(formatClockTime(NaN, 'UTC'), '')
 })
