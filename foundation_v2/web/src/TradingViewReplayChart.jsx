@@ -300,7 +300,7 @@ export default function TradingViewReplayChart(props) {
             applyVolumeAppearance(widget, chart, latest.current.theme)
             hideDefaultVolumeStudies(chart)
             // Seed/upgrade the trading-sessions highlight once per workspace so users can remove it cleanly afterward.
-            const sessionsSeedKey = `tw:advanced-chart:sessions-seeded:v2:${workspace}`
+            const sessionsSeedKey = `tw:advanced-chart:sessions-seeded:v3:${workspace}`
             try {
               const alreadySeeded = localStorage.getItem(sessionsSeedKey) === '1'
               const existingSessions = chart.getAllStudies().filter(study => study.name === TRADING_SESSIONS_STUDY_NAME)

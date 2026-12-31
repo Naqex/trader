@@ -12,16 +12,20 @@ export function tradingSessionBandIndex(timestampMs, { showAsia = true, showLond
   return NaN
 }
 
-export function tradingSessionStartMarks(prevBand, curBand) {
+// 0..3 = Asia/London/Overlap/NY, 4 = Outside session (22:00-00:00 UTC = 05:00-07:00 VN).
+export function tradingSessionStartMarks(prevBand, curBand, curHourUtc) {
   const isStart = target => curBand === target && prevBand !== target ? 1 : NaN
-  return [isStart(0), isStart(1), isStart(2), isStart(3)]
+  const curSlot = Number.isNaN(curBand) && curHourUtc >= 22 && curHourUtc < 24 ? 4 : curBand
+  const offStart = curSlot === 4 && prevBand !== 4 ? 1 : NaN
+  return [isStart(0), isStart(1), isStart(2), isStart(3), offStart]
 }
 
 const SESSION_META = [
-  { id: 'asia', title: 'Nhãn Á', text: 'Á 07–14h', color: '#475569' },
-  { id: 'london', title: 'Nhãn Âu', text: 'Âu 14–20h', color: '#2563EB' },
-  { id: 'overlap', title: 'Nhãn Âu–Mỹ', text: 'Âu–Mỹ 20–23h', color: '#D97706' },
-  { id: 'ny', title: 'Nhãn Mỹ', text: 'Mỹ 23–05h', color: '#7C3AED' },
+  { id: 'asia', title: 'Nhãn Á', text: 'Á 07h', color: '#475569' },
+  { id: 'london', title: 'Nhãn Âu', text: 'Âu 14h', color: '#2563EB' },
+  { id: 'overlap', title: 'Nhãn Âu–Mỹ', text: 'Âu–Mỹ 20h', color: '#D97706' },
+  { id: 'ny', title: 'Nhãn Mỹ', text: 'Mỹ 23h', color: '#7C3AED' },
+  { id: 'off', title: 'Nhãn ngoài phiên', text: 'Nghỉ 05h', color: '#334155' },
 ]
 
 export function createTradingSessionsIndicators(PineJS) {
@@ -78,8 +82,8 @@ export function createTradingSessionsIndicators(PineJS) {
             ...Object.fromEntries(SESSION_META.map(item => [
               item.id,
               {
-                plottype: 'shape_label_down',
-                location: 'Top',
+                plottype: 'shape_label_up',
+                location: 'Bottom',
                 color: item.color,
                 textColor: '#F8FAFC',
                 transparency: 20,
@@ -95,17 +99,19 @@ export function createTradingSessionsIndicators(PineJS) {
         this.main = function main(context, inputCallback) {
           this._context = context
           this._input = inputCallback
-          if (!PineJS.Std.isintraday(context)) return [NaN, NaN, NaN, NaN, NaN]
+          if (!PineJS.Std.isintraday(context)) return [NaN, NaN, NaN, NaN, NaN, NaN]
           const timeMs = PineJS.Std.time(context)
+          const hour = Number.isFinite(timeMs) ? new Date(timeMs).getUTCHours() : NaN
           const index = tradingSessionBandIndex(timeMs, {
             showAsia: Boolean(this._input(0)),
             showLondon: Boolean(this._input(1)),
             showOverlap: Boolean(this._input(2)),
             showNewYork: Boolean(this._input(3)),
           })
-          const bandVar = context.new_var(index)
-          const prevBand = bandVar.get(1)
-          return [index, ...tradingSessionStartMarks(prevBand, index)]
+          const slot = Number.isNaN(index) && hour >= 22 && hour < 24 ? 4 : index
+          const slotVar = context.new_var(slot)
+          const prevSlot = slotVar.get(1)
+          return [index, ...tradingSessionStartMarks(prevSlot, index, hour)]
         }
       },
     },

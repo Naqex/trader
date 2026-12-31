@@ -5,12 +5,12 @@ import { useNotifications } from './Notifications.jsx'
 import { useTestingLocale } from './testingLocale.jsx'
 import { finiteNumber } from './replayOrderModel.js'
 
-export default function LegacyTradingBar({ order, analyticsHref, propRulesAction, symbol, theme, sessionId, workspace, readStatus, onPresetChange }) {
+export default function LegacyTradingBar({ order, stepInFlight = false, analyticsHref, propRulesAction, symbol, theme, sessionId, workspace, readStatus, onPresetChange }) {
   const { fmt } = useTestingLocale()
   const notify = useNotifications()
   useEffect(() => { if (order.notice && notify) notify(order.notice, order.notice.kind === 'error' ? 'error' : 'success') }, [order.notice, notify])
   const execution = order.execution, account = order.account
-  const disabled = order.disabled || Boolean(order.active) || (!execution && (!order.canInitialize || order.tick.options === null && !order.executionConfig?.forceBar))
+  const disabled = (!stepInFlight && order.disabled) || order.pending || Boolean(order.active) || (!execution && (!order.canInitialize || order.tick.options === null && !order.executionConfig?.forceBar))
   const currency = account?.account_ccy || execution?.cost_model?.account_ccy || order.configuredCurrency || order.costs?.account_ccy
   const money = value => {
     const amount = finiteNumber(value)
