@@ -71,6 +71,28 @@ export function readReplayPlaybackPrefs(storage, workspace) {
   }
 }
 
+export function nextLondonOpenUtc(cutoffSec) {
+  const base = Math.floor(Number(cutoffSec))
+  if (!Number.isFinite(base)) return null
+  const date = new Date(base * 1000)
+  const target = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 7, 0, 0))
+  if (target.getTime() / 1000 <= base) target.setUTCDate(target.getUTCDate() + 1)
+  while (target.getUTCDay() === 0 || target.getUTCDay() === 6) target.setUTCDate(target.getUTCDate() + 1)
+  return Math.floor(target.getTime() / 1000)
+}
+
+export function nextEuStepCount(cutoffSec, targetUtc, datasetSeconds) {
+  const base = Number(cutoffSec), target = Number(targetUtc), step = Number(datasetSeconds)
+  if (!Number.isFinite(base) || !Number.isFinite(target) || !(step > 0) || target <= base) return 0
+  let wallDelta = target - base
+  // Subtract ~48h weekend gap when jumping from Friday so a single batch does not overshoot Monday 07:00 UTC.
+  const startDay = new Date(base * 1000).getUTCDay()
+  if ((startDay === 5 && wallDelta > 24 * 3600) || (startDay === 6 && wallDelta > 12 * 3600)) {
+    wallDelta = Math.max(step, wallDelta - 48 * 3600)
+  }
+  return Math.max(1, Math.min(1000, Math.floor(wallDelta / step)))
+}
+
 export function writeReplayPlaybackPrefs(storage, workspace, patch) {
   try {
     const current = readReplayPlaybackPrefs(storage, workspace)

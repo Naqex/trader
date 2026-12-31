@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createAdvancedReplayDatafeed, replayBars, replayResolution } from '../src/advancedReplayDatafeed.js'
 import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChartSnapshot, shouldResetChartOnRewind, writeChartSnapshot } from '../src/advancedChartStorage.js'
-import { readReplayPlaybackPrefs, writeReplayPlaybackPrefs } from '../src/legacyReplayModel.js'
+import { nextEuStepCount, nextLondonOpenUtc, readReplayPlaybackPrefs, writeReplayPlaybackPrefs } from '../src/legacyReplayModel.js'
 import { collectSessionLabelMarks, isIntradayResolution, tradingSessionBandIndex } from '../src/tradingSessionsIndicator.js'
 
 const rows = Array.from({ length: 12 }, (_, index) => ({ timestamp: 1704067200 + index * 60, open: 1 + index / 100, high: 1.1 + index / 100, low: .9 + index / 100, close: 1.01 + index / 100, volume: index + 1 }))
@@ -187,6 +187,21 @@ test('firstDataRequest ignores to===cutoff so boundary candles are never dropped
   const older = await getBars(item.datafeed, { from: rows[0].timestamp, to: cutoff, countBack: 6, firstDataRequest: false }, '1')
   assert.equal(older.bars.at(-1).time, rows[4].timestamp * 1000)
   item.dispose()
+})
+
+test('nextLondonOpenUtc and nextEuStepCount skip weekends and stay within the 1000-bar step cap', () => {
+  const thurs1445Vn = Date.parse('2014-11-20T07:45:00Z') / 1000
+  const fri1400Vn = Date.parse('2014-11-21T07:00:00Z') / 1000
+  assert.equal(nextLondonOpenUtc(thurs1445Vn), fri1400Vn)
+  assert.equal(nextEuStepCount(thurs1445Vn, fri1400Vn, 60), 1000)
+  const fri1500Vn = Date.parse('2014-11-21T08:00:00Z') / 1000
+  const mon1400Vn = Date.parse('2014-11-24T07:00:00Z') / 1000
+  assert.equal(nextLondonOpenUtc(fri1500Vn), mon1400Vn)
+  assert.equal(nextEuStepCount(fri1500Vn, mon1400Vn, 60), 1000)
+  const thu0900Vn = Date.parse('2014-11-20T02:00:00Z') / 1000
+  const thu1400Vn = Date.parse('2014-11-20T07:00:00Z') / 1000
+  assert.equal(nextLondonOpenUtc(thu0900Vn), thu1400Vn)
+  assert.equal(nextEuStepCount(thu0900Vn, thu1400Vn, 60), 300)
 })
 
 test('trading sessions indicator maps fixed UTC hours to VN bands, drops break label, and adapts to zoom width', () => {

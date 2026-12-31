@@ -27,7 +27,7 @@ import ChartIcon from './ChartIcon.jsx'
 import ChartFloatingToolbar from './ChartFloatingToolbar.jsx'
 import LegacyReplayToolbar from './LegacyReplayToolbar.jsx'
 import { replayResolution, resolutionSeconds } from './advancedReplayDatafeed.js'
-import { replayIntervalSteps, replayAdvance, replayRewind, replayRewindBucket, replaySelectionCursor, replayDelay, readReplayPlaybackPrefs, writeReplayPlaybackPrefs } from './legacyReplayModel.js'
+import { nextEuStepCount, nextLondonOpenUtc, replayIntervalSteps, replayAdvance, replayRewind, replayRewindBucket, replaySelectionCursor, replayDelay, readReplayPlaybackPrefs, writeReplayPlaybackPrefs } from './legacyReplayModel.js'
 import ChartOrderPanel, { useChartOrder } from './ChartOrderPanel.jsx'
 import { DEFAULT_COST_MODEL } from './TradeWorkspace.jsx'
 import TradingViewReplayChart from './TradingViewReplayChart.jsx'
@@ -909,6 +909,56 @@ export default function ReplayWorkspace({ workspace, query }) {
     setChartNotice('')
     loadSession(sessionId, target, target === null ? { cutoffTimestamp: Number(timestamp) } : {})
   }, [conflict, cursor, loadSession, pendingAction, propMode, selectingReplayBar, sessionId, state.status, visibleRows])
+  const jumpToNextEu = useCallback(async () => {
+    if (propMode || !replay || state.status !== 'ready' || conflict || pendingAction || actionLock.current || completed) return
+    if (order.active) { setChartNotice('Đóng hoặc hủy lệnh trước khi nhảy tới phiên Âu kế tiếp.'); return }
+    const targetUtc = nextLondonOpenUtc(Number(replay.cutoff_timestamp))
+    if (!targetUtc) return
+    setIsPlaying(false)
+    setChartNotice('')
+    if (historicalView) {
+      loadSession(sessionId, null, { cutoffTimestamp: targetUtc })
+      return
+    }
+    const baseSeconds = Number(datasetSeconds)
+    if (!(baseSeconds > 0)) return
+    actionLock.current = true
+    const commandLocation = window.location.search
+    setPendingAction('step')
+    setConflict(false)
+    try {
+      let current = replay
+      for (let i = 0; i < 6; i++) {
+        const curCutoff = Number(current.cutoff_timestamp)
+        if (curCutoff >= targetUtc || current.has_future_rows === false || current.payload?.status === 'completed') break
+        const steps = nextEuStepCount(curCutoff, targetUtc, baseSeconds)
+        if (steps <= 0) break
+        const compactStep = canUseReplayStepView(current)
+        const response = await scopedMutation(`/api/v2/replay/sessions/${encodeURIComponent(sessionId)}/step${compactStep ? '?response_view=step-v1' : ''}`, workspace, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Workspace-Id': workspace },
+          body: JSON.stringify({ expected_revision: Number(current.revision), steps }),
+        })
+        const result = await readJson(response)
+        const merged = compactStep ? mergeReplayStepView(current, result, {
+          workspace, sessionId, expectedRevision: Number(current.revision),
+        }) : null
+        current = merged?.replay || result
+      }
+      const nextCursor = Number(current.view_cursor_index ?? current.payload.cursor_index)
+      const payloadDataset = current.payload?.dataset_id || replay.payload?.dataset_id
+      if (window.location.search === commandLocation) rememberSession(current.record_id, false, nextCursor, payloadDataset)
+      setBranchCursor(Math.max(0, nextCursor - 1))
+      setJumpDraft(Math.max(0, nextCursor))
+      setState({ status: 'ready', payload: current, stepTail: undefined, error: null })
+    } catch (error) {
+      if (error.code === 'revision_conflict' || error.code === 'replay_step_invalid') setConflict(true)
+      setChartNotice(String(error.message || 'Không nhảy được tới phiên Âu kế tiếp.'))
+    } finally {
+      actionLock.current = false
+      setPendingAction('')
+    }
+  }, [completed, conflict, datasetSeconds, historicalView, loadSession, order.active, pendingAction, propMode, rememberSession, replay, sessionId, state.status, workspace])
   const toggleReplay = () => {
     if (propMode && !propReadyToAdvance) return
     if (!isPlaying) { lastReplayDispatch.current = performance.now(); setSelectingReplayBar(false); setChartNotice('') }
@@ -1147,7 +1197,7 @@ export default function ReplayWorkspace({ workspace, query }) {
                     interval={effectiveReplayInterval} datasetSeconds={datasetSeconds} sync={replaySync} syncAvailable={Boolean(nativeHeaderSlots)}
                     onSync={value => { setIsPlaying(false); setReplaySync(value) }} onInterval={value => { setIsPlaying(false); setReplaySync(false); setReplayInterval(value) }}
                     busy={Boolean(pendingAction) && pendingAction !== 'step'} available={!conflict && Boolean(replay) && state.status !== 'error'} forwardOnly={propMode} canBack={cursor > 0 && !propMode} canForward={canReplayForward}
-                    playing={isPlaying} onPlay={toggleReplay} onBack={rewindReplay} onForward={() => advanceReplay()} selecting={selectingReplayBar}
+                    playing={isPlaying} onPlay={toggleReplay} onBack={rewindReplay} onForward={() => advanceReplay()} onJumpEu={jumpToNextEu} canJumpEu={canReplayForward && !order.active} jumpEuReason={order.active ? t('Đóng hoặc hủy lệnh trước khi nhảy tới phiên Âu kế tiếp') : ''} selecting={selectingReplayBar}
                     historical={historicalView} cursor={cursor} canonicalCursor={canonicalCursor} onLatest={() => loadSession(sessionId)}
                     onSelect={() => { setIsPlaying(false); setSelectingReplayBar(current => !current); setChartNotice('') }} />
                     : <ChartFloatingToolbar name="Replay" compactRow={1} storageKey={`tw:chart:replay-toolbar:${workspace}`} initialPosition={{ x: 330, y: 46 }}>
