@@ -91,7 +91,7 @@ export default function TradingViewReplayChart(props) {
     let cancelled = false, layoutSave, historyReader, saveState = 'saved', restoringImports = false, importedShapes = [], autoZoneShapes = []
     let widget, adapter, chart, headerSlots, headerObserver, nativeHeader, chartReady = false, renderingOverlays = false, fittedLevels = '', reservedWidth = -1, chromeWidth = -1, chromeHeight = -1, resizeFrame = 0, publishFrame = 0
     let orderOverlay, sessionLabelsOverlay, h1HudOverlay, handleTimezoneChange
-    let h1Bars = [], h1LoadedHour = null, h1Loading = false, h1Error = false, h1ZonesEnabled = readH1ZonesEnabled(typeof localStorage !== 'undefined' ? localStorage : null, workspace), h1Context = null, h1RequestSeq = 0
+    let h1Bars = [], h1LoadedHour = null, h1Loading = false, h1Error = false, h1ZonesEnabled = readH1ZonesEnabled(typeof localStorage !== 'undefined' ? localStorage : null, workspace), h1Context = null, h1RequestSeq = 0, lastAutoZoneSignature = '', lastH1RefreshKey = ''
     const lineByKind = new Map(), lineSignatures = new Map()
     const resizeChrome = () => {
       const frame = host.current?.querySelector('iframe'), canvas = host.current?.closest('.chart-canvas')
@@ -125,6 +125,7 @@ export default function TradingViewReplayChart(props) {
     const save = () => layoutSave?.save()
     const scheduleSave = () => { if (chartReady && !restoringImports && !renderingOverlays) layoutSave?.dirty() }
     const clearAutoZones = () => {
+      lastAutoZoneSignature = ''
       if (!chart || !autoZoneShapes.length) { autoZoneShapes = []; return }
       const prev = restoringImports
       restoringImports = true
@@ -136,16 +137,20 @@ export default function TradingViewReplayChart(props) {
         restoringImports = prev
       }
     }
-    const drawAutoZones = () => {
+    const drawAutoZones = (force = false) => {
       if (cancelled || !chart || !chartReady) return
+      const zones = h1ZonesEnabled && marketMode !== 'live' ? (h1Context?.zones || []) : []
+      const nextSignature = `${h1ZonesEnabled}|${zones.map(z => `${z.side}:${z.startSec}:${z.top}:${z.bottom}`).join(',')}`
+      if (!force && nextSignature === lastAutoZoneSignature) return
       clearAutoZones()
-      if (!h1ZonesEnabled || !h1Context?.zones?.length || marketMode === 'live') return
+      lastAutoZoneSignature = nextSignature
+      if (!zones.length) return
       const cutoffSec = Math.floor(Number(latest.current.cutoff))
       if (!Number.isFinite(cutoffSec)) return
       const prev = restoringImports
       restoringImports = true
       try {
-        for (const zone of h1Context.zones) {
+        for (const zone of zones) {
           const endSec = Math.max(zone.startSec + 3600, cutoffSec)
           const color = zone.side === 'supply' ? '#f43f5e' : '#10b981'
           const id = chart.createMultipointShape(
@@ -181,12 +186,15 @@ export default function TradingViewReplayChart(props) {
       const currentPrice = state.rows?.at?.(-1)?.close
       if (!Number.isFinite(cutoffSec) || !Number.isInteger(cursorIndex) || cursorIndex < 0) return
       const hourBucket = Math.floor(cutoffSec / 3600)
+      const refreshKey = `${hourBucket}|${currentPrice ?? ''}|${tickSize ?? ''}`
       const updateContext = () => {
         h1Context = analyzeH1Context(h1Bars, cutoffSec, currentPrice, tickSize)
+        lastH1RefreshKey = refreshKey
         drawAutoZones()
         h1HudOverlay?.sync()
       }
       if (!forceFetch && h1LoadedHour === hourBucket && h1Bars.length) {
+        if (refreshKey === lastH1RefreshKey) return
         updateContext()
         return
       }
@@ -233,7 +241,7 @@ export default function TradingViewReplayChart(props) {
       })
       orderOverlay.sync()
       sessionLabelsOverlay ??= createSessionLabelsOverlay({ getChart: () => (cancelled ? null : chart), getPane: orderPane })
-      sessionLabelsOverlay.sync()
+      sessionLabelsOverlay.scheduleSync()
       h1HudOverlay ??= createH1CoachHudOverlay({
         getState: () => ({
           visible: marketMode !== 'live' && Boolean(historyReader),
@@ -444,7 +452,7 @@ export default function TradingViewReplayChart(props) {
           requestAnimationFrame(() => { if (!cancelled && latest.current.selectingReplayBar && replayHoverTimestamp != null) latest.current.onReplayBarSelect?.(replayHoverTimestamp) })
         })
         widget.subscribe('onAutoSaveNeeded', scheduleSave)
-        widget.subscribe('study_event', () => { scheduleSave(); sessionLabelsOverlay?.scheduleSync() })
+        widget.subscribe('study_event', () => { scheduleSave(); sessionLabelsOverlay?.invalidateStudyCache(); sessionLabelsOverlay?.scheduleSync() })
         widget.subscribe('drawing_event', (id, event) => {
           if (restoringImports || renderingOverlays) return
           if (importedShapes.includes(id)) { if (event === 'remove') setTimeout(importAnnotations, 0); return }
@@ -484,7 +492,7 @@ export default function TradingViewReplayChart(props) {
             if (action === 'remove') chart.removeEntity(item.id)
             else if (action === 'visibility') chart.setEntityVisibility(item.id, !item.visible)
             else if (chart.selection().canBeAddedToSelection(item.id)) chart.selection().set(item.id)
-            if (action !== 'select') { scheduleSave(); sessionLabelsOverlay?.scheduleSync() }
+            if (action !== 'select') { scheduleSave(); sessionLabelsOverlay?.invalidateStudyCache(); sessionLabelsOverlay?.scheduleSync() }
             else publishHeader()
           },
           capture: async (mode = 'download') => {
@@ -535,10 +543,13 @@ export default function TradingViewReplayChart(props) {
           latest.current.onPreferredIntervalChange?.(value)
           publishHeader(value)
           sessionLabelsOverlay?.scheduleSync()
-          chart.dataReady(() => { if (!cancelled) drawAutoZones() })
+          chart.dataReady(() => { if (!cancelled) drawAutoZones(true) })
           scheduleSave()
         })
-        chart.onVisibleRangeChanged?.().subscribe(null, () => syncOrderHandles())
+        chart.onVisibleRangeChanged?.().subscribe(null, () => {
+          if (latest.current.levels) orderOverlay?.sync()
+          sessionLabelsOverlay?.scheduleSync()
+        })
         chart.onChartTypeChanged().subscribe(null, () => { publishHeader(); scheduleSave() })
         publishHeader()
         chart.dataReady(ready)

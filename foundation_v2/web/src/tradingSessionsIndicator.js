@@ -3,9 +3,13 @@ export const TRADING_SESSIONS_STUDY_NAME = 'Trading Sessions (Á / Âu / Mỹ)'
 // Matches fixed UTC windows documented in ui/display-conventions.md:
 // Asia [00,07) VN 07-14 | London [07,13) VN 14-20 | Overlap [13,16) VN 20-23 | NY [16,22) VN 23-05.
 // 22:00-00:00 UTC (05:00-07:00 VN) stays unshaded and unlabeled as the daily break.
+function utcHourOf(timestampMs) {
+  return Math.floor((((timestampMs % 86400000) + 86400000) % 86400000) / 3600000)
+}
+
 export function tradingSessionBandIndex(timestampMs, { showAsia = true, showLondon = true, showOverlap = true, showNewYork = true } = {}) {
   if (!Number.isFinite(timestampMs)) return NaN
-  const hour = new Date(timestampMs).getUTCHours()
+  const hour = utcHourOf(timestampMs)
   if (hour >= 0 && hour < 7) return showAsia ? 0 : NaN
   if (hour >= 7 && hour < 13) return showLondon ? 1 : NaN
   if (hour >= 13 && hour < 16) return showOverlap ? 2 : NaN
@@ -109,11 +113,23 @@ function readSessionInputs(study) {
 // Renders session start badges flush above the horizontal time axis inside the
 // chart iframe so candles keep their native bottomMargin breathing room.
 export function createSessionLabelsOverlay({ getChart, getPane }) {
-  let root, owner, ownerWindow, syncFrame = 0, lastSignature = ''
+  let root, owner, ownerWindow, syncFrame = 0, lastSignature = '', studyCache = null
   const scheduleSync = () => {
     if (syncFrame) return
     const raf = ownerWindow?.requestAnimationFrame || requestAnimationFrame
     syncFrame = raf(() => { syncFrame = 0; sync() })
+  }
+  const invalidateStudyCache = () => { studyCache = null }
+  const readStudyState = chart => {
+    if (studyCache) return studyCache
+    const studyEntry = chart.getAllStudies?.().find(item => item.name === TRADING_SESSIONS_STUDY_NAME)
+    const study = studyEntry ? chart.getStudyById?.(studyEntry.id) : null
+    if (!study || study.isVisible?.() === false) {
+      studyCache = { visible: false, options: null }
+      return studyCache
+    }
+    studyCache = { visible: true, options: readSessionInputs(study) }
+    return studyCache
   }
   const onPointerMove = event => { if (event.buttons) scheduleSync() }
   const ensureRoot = info => {
@@ -139,9 +155,8 @@ export function createSessionLabelsOverlay({ getChart, getPane }) {
       if (root) { root.hidden = true; lastSignature = '' }
       return
     }
-    const studyEntry = chart.getAllStudies?.().find(item => item.name === TRADING_SESSIONS_STUDY_NAME)
-    const study = studyEntry ? chart.getStudyById?.(studyEntry.id) : null
-    if (!study || study.isVisible?.() === false) {
+    const studyState = readStudyState(chart)
+    if (!studyState.visible) {
       if (root) { root.hidden = true; lastSignature = '' }
       return
     }
@@ -158,14 +173,14 @@ export function createSessionLabelsOverlay({ getChart, getPane }) {
       left: `${info.rect.left}px`, top: `${info.rect.top}px`, width: `${info.rect.width}px`, height: `${info.height}px`,
     })
     const spacing = Number(ts.barSpacing?.() || 4)
-    const step = Math.max(2, Math.min(spacing * 0.5, 6))
+    const step = Math.max(4, Math.min(spacing * 0.75, 10))
     const samples = []
     for (let x = 0; x <= width; x += step) {
       const raw = ts.coordinateToTime(x)
       if (!Number.isFinite(raw)) continue
       samples.push({ x, timeMs: Math.abs(raw) < 1e12 ? raw * 1000 : raw })
     }
-    const marks = collectSessionLabelMarks(samples, readSessionInputs(study), width)
+    const marks = collectSessionLabelMarks(samples, studyState.options, width)
     const signature = `${width}|${info.height}|${marks.map(m => `${m.x}:${m.slot}:${m.text}`).join(',')}`
     if (signature === lastSignature) return
     lastSignature = signature
@@ -197,6 +212,7 @@ export function createSessionLabelsOverlay({ getChart, getPane }) {
   return {
     sync,
     scheduleSync,
+    invalidateStudyCache,
     destroy() {
       if (syncFrame) {
         const caf = ownerWindow?.cancelAnimationFrame || cancelAnimationFrame
@@ -208,7 +224,7 @@ export function createSessionLabelsOverlay({ getChart, getPane }) {
         owner.removeEventListener('pointerup', scheduleSync)
         owner.removeEventListener('wheel', scheduleSync)
       }
-      root?.remove(); root = null; owner = null; ownerWindow = null; lastSignature = ''
+      root?.remove(); root = null; owner = null; ownerWindow = null; lastSignature = ''; studyCache = null
     },
   }
 }

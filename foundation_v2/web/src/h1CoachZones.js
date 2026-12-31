@@ -238,7 +238,6 @@ export function createH1CoachHudOverlay({ getState, getPane, onToggleZones }) {
       border: '1px solid',
       fontSize: '11px',
       lineHeight: '1.35',
-      backdropFilter: 'blur(6px)',
       fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
       display: 'flex',
       flexDirection: 'column',
@@ -319,7 +318,7 @@ export function createH1CoachHudOverlay({ getState, getPane, onToggleZones }) {
     Object.assign(el.style, {
       top: `${topPx}px`,
       right: `${rightPx}px`,
-      backgroundColor: isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(13, 17, 23, 0.90)',
+      backgroundColor: isLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(13, 17, 23, 0.93)',
       borderColor: isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(255, 255, 255, 0.15)',
       color: palette.text,
     })
