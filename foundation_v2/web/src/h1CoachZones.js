@@ -39,6 +39,32 @@ export function writeH1ZonesEnabled(storage, workspace, enabled) {
   } catch { /* Browser storage is optional. */ }
 }
 
+// Aggregates already-loaded M1 rows into full closed H1 bars for instant startup
+// before the 96-bar H1 window finishes fetching (skips the truncated first bucket).
+export function aggregateM1RowsToH1Bars(rows, cutoffSec) {
+  if (!Array.isArray(rows) || !rows.length) return []
+  const cutoffMs = Number(cutoffSec) * 1000
+  const buckets = new Map()
+  for (const row of rows) {
+    if (!row || ![row.timestamp, row.open, row.high, row.low, row.close].every(Number.isFinite)) continue
+    const bucketMs = Math.floor(row.timestamp / 3600) * H1_MS
+    if (Number.isFinite(cutoffMs) && bucketMs + H1_MS > cutoffMs) continue
+    const cur = buckets.get(bucketMs)
+    if (!cur) {
+      buckets.set(bucketMs, { time: bucketMs, open: row.open, high: row.high, low: row.low, close: row.close })
+    } else {
+      if (row.high > cur.high) cur.high = row.high
+      if (row.low < cur.low) cur.low = row.low
+      cur.close = row.close
+    }
+  }
+  const sorted = [...buckets.values()].sort((a, b) => a.time - b.time)
+  // Drop the leading bucket if visible_rows started mid-hour (e.g. :37).
+  const firstRow = rows[0]
+  if (sorted.length && Number.isFinite(firstRow?.timestamp) && firstRow.timestamp % 3600 !== 0) sorted.shift()
+  return sorted
+}
+
 // Excludes any bar still forming at cutoff (zero look-ahead / zero repaint mid-hour).
 export function closedH1Bars(bars, cutoffSec) {
   const cutoffMs = Number(cutoffSec) * 1000

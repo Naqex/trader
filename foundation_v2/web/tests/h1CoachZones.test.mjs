@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  aggregateM1RowsToH1Bars,
   analyzeH1Context,
   closedH1Bars,
   distanceToZonePips,
@@ -80,4 +81,17 @@ test('sessionWindowStatus matches VN intraday trading rules', () => {
   assert.equal(sessionWindowStatus(Date.UTC(2026, 0, 5, 14, 0, 0) / 1000).state, 'active') // 21:00 VN
   assert.equal(sessionWindowStatus(Date.UTC(2026, 0, 5, 15, 30, 0) / 1000).state, 'warn') // 22:30 VN
   assert.equal(sessionWindowStatus(Date.UTC(2026, 0, 5, 17, 0, 0) / 1000).state, 'off')   // 00:00 VN
+})
+
+test('aggregateM1RowsToH1Bars skips leading partial hour and trailing forming hour', () => {
+  const base = Date.UTC(2026, 0, 5, 0, 0, 0) / 1000
+  const rows = [
+    { timestamp: base + 1800, open: 1.20, high: 1.25, low: 1.19, close: 1.21 }, // partial 00:xx -> dropped
+    { timestamp: base + 3600, open: 1.21, high: 1.23, low: 1.20, close: 1.22 },
+    { timestamp: base + 5400, open: 1.22, high: 1.26, low: 1.21, close: 1.24 }, // full 01:xx
+    { timestamp: base + 7200, open: 1.24, high: 1.28, low: 1.23, close: 1.27 }, // forming 02:xx -> dropped
+  ]
+  const h1 = aggregateM1RowsToH1Bars(rows, base + 7200 + 900)
+  assert.equal(h1.length, 1)
+  assert.deepEqual(h1[0], { time: (base + 3600) * 1000, open: 1.21, high: 1.26, low: 1.20, close: 1.24 })
 })

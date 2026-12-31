@@ -9,7 +9,7 @@ import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChart
 import { createChartSave } from './advancedChartSave.js'
 import { bindBrowserChartAnnotations } from './browserChartAnnotations.js'
 import { createSessionLabelsOverlay, createTradingSessionsIndicators, TRADING_SESSIONS_STUDY_NAME } from './tradingSessionsIndicator.js'
-import { analyzeH1Context, createH1CoachHudOverlay, readH1ZonesEnabled, writeH1ZonesEnabled } from './h1CoachZones.js'
+import { aggregateM1RowsToH1Bars, analyzeH1Context, createH1CoachHudOverlay, readH1ZonesEnabled, writeH1ZonesEnabled } from './h1CoachZones.js'
 import ChartLoadingState from './ChartLoadingState.jsx'
 import { createAdvancedOrderOverlay, readOrderPriceScale } from './advancedOrderOverlay.js'
 import { orderPriceColor, orderKinds } from './replayOrderLabels.js'
@@ -91,7 +91,7 @@ export default function TradingViewReplayChart(props) {
     let cancelled = false, layoutSave, historyReader, saveState = 'saved', restoringImports = false, importedShapes = [], autoZoneShapes = []
     let widget, adapter, chart, headerSlots, headerObserver, nativeHeader, chartReady = false, renderingOverlays = false, fittedLevels = '', reservedWidth = -1, chromeWidth = -1, chromeHeight = -1, resizeFrame = 0, publishFrame = 0
     let orderOverlay, sessionLabelsOverlay, h1HudOverlay, handleTimezoneChange
-    let h1Bars = [], h1LoadedHour = null, h1Loading = false, h1Error = false, h1ZonesEnabled = readH1ZonesEnabled(typeof localStorage !== 'undefined' ? localStorage : null, workspace), h1Context = null, h1RequestSeq = 0, lastAutoZoneSignature = '', lastH1RefreshKey = ''
+    let h1Bars = [], h1LoadedHour = null, h1Loading = false, h1Error = false, h1ZonesEnabled = readH1ZonesEnabled(typeof localStorage !== 'undefined' ? localStorage : null, workspace), h1Context = null, h1RequestSeq = 0, h1FetchTimer = 0, lastAutoZoneSignature = '', lastH1RefreshKey = ''
     const lineByKind = new Map(), lineSignatures = new Map()
     const resizeChrome = () => {
       const frame = host.current?.querySelector('iframe'), canvas = host.current?.closest('.chart-canvas')
@@ -178,7 +178,7 @@ export default function TradingViewReplayChart(props) {
       } catch { /* Optional auto-zone overlay; ignore transient shape API errors. */ }
       finally { restoringImports = prev }
     }
-    const refreshH1Coach = (forceFetch = false) => {
+    const refreshH1Coach = (forceFetch = false, deferMs = 0) => {
       if (cancelled || !chart || !chartReady || marketMode === 'live' || !historyReader) return
       const state = latest.current
       const cutoffSec = Math.floor(Number(state.cutoff))
@@ -198,22 +198,36 @@ export default function TradingViewReplayChart(props) {
         updateContext()
         return
       }
-      const seq = ++h1RequestSeq
-      h1Loading = true; h1Error = false
-      h1HudOverlay?.sync()
-      historyReader.read({ resolution: '60', countBack: 96, cursorIndex, cutoff: cutoffSec }).then(bars => {
-        if (cancelled || seq !== h1RequestSeq) return
-        h1Bars = bars
-        h1LoadedHour = hourBucket
-        h1Loading = false
-        h1Error = false
-        updateContext()
-      }).catch(error => {
-        if (cancelled || seq !== h1RequestSeq || error?.name === 'AbortError') return
-        h1Loading = false
-        h1Error = true
+      // Instant local H1 seed from already-loaded M1 rows so startup never waits on DB.
+      if (!h1Bars.length && state.rows?.length) {
+        const seeded = aggregateM1RowsToH1Bars(state.rows, cutoffSec)
+        if (seeded.length) {
+          h1Bars = seeded
+          updateContext()
+        }
+      }
+      const startFetch = () => {
+        if (cancelled) return
+        const seq = ++h1RequestSeq
+        h1Loading = true; h1Error = false
         h1HudOverlay?.sync()
-      })
+        historyReader.read({ resolution: '60', countBack: 96, cursorIndex, cutoff: cutoffSec }).then(bars => {
+          if (cancelled || seq !== h1RequestSeq) return
+          h1Bars = bars
+          h1LoadedHour = hourBucket
+          h1Loading = false
+          h1Error = false
+          updateContext()
+        }).catch(error => {
+          if (cancelled || seq !== h1RequestSeq || error?.name === 'AbortError') return
+          h1Loading = false
+          h1Error = true
+          h1HudOverlay?.sync()
+        })
+      }
+      clearTimeout(h1FetchTimer)
+      if (deferMs > 0) h1FetchTimer = setTimeout(startFetch, deferMs)
+      else startFetch()
     }
     const clearOrderHandles = () => { clearAutoZones(); orderOverlay?.destroy(); orderOverlay = null; sessionLabelsOverlay?.destroy(); sessionLabelsOverlay = null; h1HudOverlay?.destroy(); h1HudOverlay = null }
     const orderPane = () => {
@@ -435,7 +449,7 @@ export default function TradingViewReplayChart(props) {
             clearTimeout(loadingTimer)
             setStatus('ready')
             chartReady = true
-            refreshH1Coach(true)
+            refreshH1Coach(true, 250)
             publishHeader()
             if (!saved) scheduleSave()
           }).catch(error => { if (!cancelled) { clearTimeout(loadingTimer); setStatus('error'); setMessage(String(error.message || error)) } })
@@ -571,7 +585,7 @@ export default function TradingViewReplayChart(props) {
       }
     }).catch(error => { if (!cancelled) { clearTimeout(loadingTimer); setStatus('error'); setMessage(String(error.message || error)) } })
     return () => {
-      cancelled = true; clearOrderHandles(); layoutSave?.dispose(); clearTimeout(loadingTimer); headerObserver?.disconnect(); cancelAnimationFrame(resizeFrame); cancelAnimationFrame(publishFrame); resizeFrame = 0; publishFrame = 0; nativeHeader?.ownerDocument.removeEventListener('keydown', saveShortcut, true); document.removeEventListener('keydown', saveShortcut, true); instance.current = null
+      cancelled = true; clearTimeout(h1FetchTimer); clearOrderHandles(); layoutSave?.dispose(); clearTimeout(loadingTimer); headerObserver?.disconnect(); cancelAnimationFrame(resizeFrame); cancelAnimationFrame(publishFrame); resizeFrame = 0; publishFrame = 0; nativeHeader?.ownerDocument.removeEventListener('keydown', saveShortcut, true); document.removeEventListener('keydown', saveShortcut, true); instance.current = null
       if (handleTimezoneChange) {
         try { chart?.getTimezoneApi?.()?.onTimezoneChanged?.().unsubscribe(null, handleTimezoneChange) } catch { /* Widget teardown may already unsubscribe. */ }
       }
