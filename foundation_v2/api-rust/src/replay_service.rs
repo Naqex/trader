@@ -542,7 +542,8 @@ async fn invoke(
         {
             let checkpoint_mode = q.get("response_view").is_some_and(|v| v == "checkpoint-v1");
             if !checkpoint_mode
-                && (q.contains_key("advance_interval_seconds") || q.contains_key("cutoff_timestamp"))
+                && (q.contains_key("advance_interval_seconds")
+                    || q.contains_key("cutoff_timestamp"))
             {
                 return Err(bad("head-v1 only supports the current replay cursor"));
             }
@@ -732,9 +733,10 @@ async fn metadata(
             record["revision"].as_i64(),
             execution["dataset_id"].as_str(),
         ) {
-            if let Some(prefix) = crate::replay_storage::load_prefix(tx, workspace, id, rev, dataset)
-                .await
-                .map_err(internal)?
+            if let Some(prefix) =
+                crate::replay_storage::load_prefix(tx, workspace, id, rev, dataset)
+                    .await
+                    .map_err(internal)?
             {
                 if let Some(ts) = prefix.last_event().and_then(|e| e.get("virtual_time_utc")) {
                     cutoff = ts.clone();
@@ -1138,7 +1140,9 @@ fn apply_checkpoint_event(
     target_cursor: i64,
 ) -> Result<(), ApiError> {
     if event["cursor_index"].as_i64() != Some(target_cursor) {
-        return Err(bad("checkpoint event cursor does not match requested cursor"));
+        return Err(bad(
+            "checkpoint event cursor does not match requested cursor",
+        ));
     }
     let details = &event["details"];
     let (position, pending) = if details.is_object()
@@ -1217,8 +1221,7 @@ async fn compact_checkpoint_view(
     let mut q_resolved = HashMap::new();
     q_resolved.insert("cursor_index".into(), cursor.to_string());
     if cursor == canonical || record["payload"]["execution"].is_null() {
-        let mut result =
-            view_inner(tx, state, workspace, record, &q_resolved, false, None).await?;
+        let mut result = view_inner(tx, state, workspace, record, &q_resolved, false, None).await?;
         if !result["payload"]["execution"].is_null() {
             if let Some(obj) = result["payload"]["execution"].as_object_mut() {
                 obj.remove("ledger");
@@ -1245,8 +1248,16 @@ async fn compact_checkpoint_view(
     let event: Value = row.get("event_json");
     apply_checkpoint_event(&mut record["payload"]["execution"], &event, cursor)?;
     record["payload"]["cursor_index"] = json!(cursor);
-    let mut result =
-        view_inner(tx, state, workspace, record, &q_resolved, false, Some(canonical)).await?;
+    let mut result = view_inner(
+        tx,
+        state,
+        workspace,
+        record,
+        &q_resolved,
+        false,
+        Some(canonical),
+    )
+    .await?;
     if let Some(obj) = result.as_object_mut() {
         obj.insert("execution_ledger_mode".into(), json!("omitted"));
         obj.insert(
