@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { defaultScalperPreset, scalperProtection } from '../src/legacyScalperPreset.js'
+import { defaultScalperPreset, scalperProtection, scalperRiskReward } from '../src/legacyScalperPreset.js'
 
 const instrument = { pip_size: '0.0001', tick_size: '0.00001' }
 const preset = () => ({ ...defaultScalperPreset(), enabled: true })
@@ -35,4 +35,14 @@ test('preset never emits zero, negative, or infinite protective prices', () => {
   assert.throws(() => scalperProtection(config, 1.1, 'BUY', instrument))
   config.stop.enabled = false; config.target.value = '1e308'; config.target.unit = 'percent'
   assert.throws(() => scalperProtection(config, 100, 'BUY', instrument))
+})
+
+test('scalper RR computes across matching and mixed units and omits incomplete setups', () => {
+  assert.equal(scalperRiskReward(preset(), 1.1, instrument), 2)
+  const mixed = preset()
+  mixed.stop = { enabled: true, value: '0.1', unit: 'percent' }
+  mixed.target = { enabled: true, value: '22', unit: 'pips' }
+  assert.ok(Math.abs(scalperRiskReward(mixed, 1.1, instrument) - 2) < 1e-12)
+  mixed.stop.enabled = false
+  assert.equal(scalperRiskReward(mixed, 1.1, instrument), null)
 })

@@ -6,6 +6,7 @@ import { canUseReplayMutationView, mergeReplayMutationView, replayMutationEvents
 import { canUseReplayStepView, mergeReplayStepView } from './replayStepView.js'
 import { canUseReplayHistoryView, historyEventSequences, mergeReplayHistoryView } from './replayHistoryView.js'
 import { replayChartTail } from './replayChartWindow.js'
+import { shouldResetChartOnRewind } from './advancedChartStorage.js'
 import { scopedRead } from './scopedRead.js'
 import { NotificationSlot, NotificationSurface } from './Notifications.jsx'
 import { hasPendingPropReplayEvents, syncPropReplayEvents } from './propReplaySync.js'
@@ -26,7 +27,7 @@ import ChartIcon from './ChartIcon.jsx'
 import ChartFloatingToolbar from './ChartFloatingToolbar.jsx'
 import LegacyReplayToolbar from './LegacyReplayToolbar.jsx'
 import { replayResolution, resolutionSeconds } from './advancedReplayDatafeed.js'
-import { replayIntervalSteps, replayAdvance, replayRewind, replayRewindBucket, replaySelectionCursor, replayDelay } from './legacyReplayModel.js'
+import { nextEuStepCount, nextLondonOpenUtc, replayIntervalSteps, replayAdvance, replayRewind, replayRewindBucket, replaySelectionCursor, replayDelay, readReplayPlaybackPrefs, writeReplayPlaybackPrefs } from './legacyReplayModel.js'
 import ChartOrderPanel, { useChartOrder } from './ChartOrderPanel.jsx'
 import { DEFAULT_COST_MODEL } from './TradeWorkspace.jsx'
 import TradingViewReplayChart from './TradingViewReplayChart.jsx'
@@ -162,9 +163,41 @@ export default function ReplayWorkspace({ workspace, query }) {
   const [datasetDraft, setDatasetDraft] = useState(requestedDataset)
   const [startDraft, setStartDraft] = useState(Number.isFinite(requestedStart) ? Math.max(0, requestedStart) : 0)
   const [jumpDraft, setJumpDraft] = useState(0)
-  const [speed, setSpeed] = useState('1')
-  const [replayInterval, setReplayInterval] = useState('1')
-  const [replaySync, setReplaySync] = useState(false)
+  const initialPlaybackPrefs = useMemo(() => readReplayPlaybackPrefs(typeof localStorage !== 'undefined' ? localStorage : null, workspace), [workspace])
+  const [speed, setSpeedState] = useState(() => initialPlaybackPrefs.speed)
+  const [replayInterval, setReplayIntervalState] = useState(() => initialPlaybackPrefs.interval || '1')
+  const [replaySync, setReplaySyncState] = useState(() => initialPlaybackPrefs.sync)
+  const [preferredChartInterval, setPreferredChartInterval] = useState(() => initialPlaybackPrefs.chartInterval)
+  const playbackWorkspaceRef = useRef(workspace)
+  const setSpeed = useCallback(next => {
+    setSpeedState(current => {
+      const resolved = typeof next === 'function' ? next(current) : next
+      writeReplayPlaybackPrefs(typeof localStorage !== 'undefined' ? localStorage : null, workspace, { speed: resolved })
+      return resolved
+    })
+  }, [workspace])
+  const setReplayInterval = useCallback(next => {
+    setReplayIntervalState(next)
+    writeReplayPlaybackPrefs(typeof localStorage !== 'undefined' ? localStorage : null, workspace, { interval: next })
+  }, [workspace])
+  const setReplaySync = useCallback(next => {
+    const resolved = Boolean(next)
+    setReplaySyncState(resolved)
+    writeReplayPlaybackPrefs(typeof localStorage !== 'undefined' ? localStorage : null, workspace, { sync: resolved })
+  }, [workspace])
+  const persistChartInterval = useCallback(interval => {
+    if (!interval) return
+    setPreferredChartInterval(interval)
+    writeReplayPlaybackPrefs(typeof localStorage !== 'undefined' ? localStorage : null, workspace, { chartInterval: interval })
+  }, [workspace])
+  useEffect(() => {
+    if (playbackWorkspaceRef.current === workspace) return
+    playbackWorkspaceRef.current = workspace
+    setSpeedState(initialPlaybackPrefs.speed)
+    setReplayIntervalState(initialPlaybackPrefs.interval || '1')
+    setReplaySyncState(initialPlaybackPrefs.sync)
+    setPreferredChartInterval(initialPlaybackPrefs.chartInterval)
+  }, [initialPlaybackPrefs, workspace])
   const [selectingReplayBar, setSelectingReplayBar] = useState(false)
   const replayIntervalInitialized = useRef('')
   const lastReplayDispatch = useRef(0)
@@ -278,15 +311,32 @@ export default function ReplayWorkspace({ workspace, query }) {
       const base = chartView.current
       const historyDelta = base?.record_id === targetSessionId && options.advanceIntervalSeconds
         && targetCursor === base.view_cursor_index && canUseReplayHistoryView(base)
+      const knownHistorical = base?.record_id === targetSessionId && targetCursor !== null && Number.isSafeInteger(base.canonical_cursor_index) && targetCursor < base.canonical_cursor_index
+      const useCheckpointView = !historyDelta && !propMode && (knownHistorical || options.cutoffTimestamp !== undefined || Boolean(options.advanceIntervalSeconds))
+      const useHeadView = !historyDelta && !useCheckpointView && !knownHistorical && !options.advanceIntervalSeconds && options.cutoffTimestamp === undefined && !propMode
+      const useCompactView = useCheckpointView || useHeadView
       if (historyDelta) {
         params.set('response_view', 'history-v1')
         params.set('expected_revision', String(base.revision))
         params.set('base_cursor_index', String(base.view_cursor_index))
         params.set('base_cutoff_timestamp', String(base.cutoff_timestamp))
         params.set('base_event_sequences', JSON.stringify(historyEventSequences(base)))
+      } else if (useCheckpointView) {
+        params.set('response_view', 'checkpoint-v1')
+      } else if (useHeadView) {
+        params.set('response_view', 'head-v1')
       }
       const suffix = params.size ? `?${params}` : ''
-      const response = await scopedRead(`/api/v2/replay/sessions/${encodeURIComponent(targetSessionId)}${suffix}`, workspace, controller.signal)
+      let response
+      try {
+        response = await scopedRead(`/api/v2/replay/sessions/${encodeURIComponent(targetSessionId)}${suffix}`, workspace, controller.signal)
+      } catch (error) {
+        if (!useCompactView || error.status !== 422 || controller.signal.aborted) throw error
+        // Fallback transparently for non-compact revisions, multi-asset, or Prop sessions.
+        params.delete('response_view')
+        const fallbackSuffix = params.size ? `?${params}` : ''
+        response = await scopedRead(`/api/v2/replay/sessions/${encodeURIComponent(targetSessionId)}${fallbackSuffix}`, workspace, controller.signal)
+      }
       const result = await readJson(response)
       const payload = historyDelta ? mergeReplayHistoryView(base, result, { workspace, sessionId: targetSessionId }) : result
       if (controller.signal.aborted) return
@@ -299,9 +349,14 @@ export default function ReplayWorkspace({ workspace, query }) {
         return
       }
       const viewCursor = Number(payload.view_cursor_index ?? payload.payload.cursor_index)
-      // Native saved drawings belong to their cutoff. Rewind restores a safe
-      // snapshot; forward playback keeps the widget and viewport intact.
-      if (chartView.current?.record_id === payload.record_id && Number(payload.cutoff_timestamp) < Number(chartView.current.cutoff_timestamp)) setChartReset(current => current + 1)
+      // Native saved drawings belong to their cutoff. Only reset the iframe when
+      // rewinding crosses a snapshot whose user drawings actually differ.
+      if (chartView.current?.record_id === payload.record_id && Number(payload.cutoff_timestamp) < Number(chartView.current.cutoff_timestamp)) {
+        const key = `tw:advanced-chart:v1:${workspace}:${payload.record_id}:${payload.payload.dataset_id}`
+        if (shouldResetChartOnRewind(localStorage, key, Number(chartView.current.cutoff_timestamp), Number(payload.cutoff_timestamp))) {
+          setChartReset(current => current + 1)
+        }
+      }
       const stepTail = replayChartTail(chartView.current, payload)
       rememberSession(payload.record_id, true, viewCursor, payload.payload?.dataset_id)
       setBranchCursor(payload.historical_view ? Math.max(0, viewCursor) : Math.max(0, viewCursor - 1))
@@ -312,7 +367,7 @@ export default function ReplayWorkspace({ workspace, query }) {
     } finally {
       if (sessionRequest.current === controller) sessionRequest.current = null
     }
-  }, [rememberSession, workspace])
+  }, [propMode, rememberSession, workspace])
 
   const createSession = useCallback(async () => {
     if (actionLock.current) return
@@ -387,6 +442,7 @@ export default function ReplayWorkspace({ workspace, query }) {
         setState({ status: 'error', payload: null, error: 'Cursor replay trong URL không hợp lệ.' })
         return
       }
+      lastResolvedLocation.current = `${requestedSession}:${requestedCursorParam ?? ''}`
       loadSession(requestedSession, requestedCursor)
       return
     }
@@ -577,10 +633,12 @@ export default function ReplayWorkspace({ workspace, query }) {
   useEffect(() => {
     if (!Number.isSafeInteger(datasetSeconds) || datasetSeconds < 1 || replayIntervalInitialized.current === sessionId) return
     replayIntervalInitialized.current = sessionId
-    try { setReplayInterval(replayResolution(datasetSeconds)) } catch { setReplayInterval('1') }
-    setReplaySync(false)
+    const saved = readReplayPlaybackPrefs(typeof localStorage !== 'undefined' ? localStorage : null, workspace)
+    if (saved.interval && replayIntervalSteps(saved.interval, datasetSeconds) !== null) setReplayIntervalState(saved.interval)
+    else { try { setReplayIntervalState(replayResolution(datasetSeconds)) } catch { setReplayIntervalState('1') } }
+    setReplaySyncState(saved.sync)
     setSelectingReplayBar(false)
-  }, [datasetSeconds, sessionId])
+  }, [datasetSeconds, sessionId, workspace])
 
   // Keep the story grounded in the same API-visible replay payload. Dataset
   // metadata is an enhancement when the catalog is available; it must never
@@ -851,6 +909,56 @@ export default function ReplayWorkspace({ workspace, query }) {
     setChartNotice('')
     loadSession(sessionId, target, target === null ? { cutoffTimestamp: Number(timestamp) } : {})
   }, [conflict, cursor, loadSession, pendingAction, propMode, selectingReplayBar, sessionId, state.status, visibleRows])
+  const jumpToNextEu = useCallback(async () => {
+    if (propMode || !replay || state.status !== 'ready' || conflict || pendingAction || actionLock.current || completed) return
+    if (order.active) { setChartNotice('Đóng hoặc hủy lệnh trước khi nhảy tới phiên Âu kế tiếp.'); return }
+    const targetUtc = nextLondonOpenUtc(Number(replay.cutoff_timestamp))
+    if (!targetUtc) return
+    setIsPlaying(false)
+    setChartNotice('')
+    if (historicalView) {
+      loadSession(sessionId, null, { cutoffTimestamp: targetUtc })
+      return
+    }
+    const baseSeconds = Number(datasetSeconds)
+    if (!(baseSeconds > 0)) return
+    actionLock.current = true
+    const commandLocation = window.location.search
+    setPendingAction('step')
+    setConflict(false)
+    try {
+      let current = replay
+      for (let i = 0; i < 6; i++) {
+        const curCutoff = Number(current.cutoff_timestamp)
+        if (curCutoff >= targetUtc || current.has_future_rows === false || current.payload?.status === 'completed') break
+        const steps = nextEuStepCount(curCutoff, targetUtc, baseSeconds)
+        if (steps <= 0) break
+        const compactStep = canUseReplayStepView(current)
+        const response = await scopedMutation(`/api/v2/replay/sessions/${encodeURIComponent(sessionId)}/step${compactStep ? '?response_view=step-v1' : ''}`, workspace, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Workspace-Id': workspace },
+          body: JSON.stringify({ expected_revision: Number(current.revision), steps }),
+        })
+        const result = await readJson(response)
+        const merged = compactStep ? mergeReplayStepView(current, result, {
+          workspace, sessionId, expectedRevision: Number(current.revision),
+        }) : null
+        current = merged?.replay || result
+      }
+      const nextCursor = Number(current.view_cursor_index ?? current.payload.cursor_index)
+      const payloadDataset = current.payload?.dataset_id || replay.payload?.dataset_id
+      if (window.location.search === commandLocation) rememberSession(current.record_id, false, nextCursor, payloadDataset)
+      setBranchCursor(Math.max(0, nextCursor - 1))
+      setJumpDraft(Math.max(0, nextCursor))
+      setState({ status: 'ready', payload: current, stepTail: undefined, error: null })
+    } catch (error) {
+      if (error.code === 'revision_conflict' || error.code === 'replay_step_invalid') setConflict(true)
+      setChartNotice(String(error.message || 'Không nhảy được tới phiên Âu kế tiếp.'))
+    } finally {
+      actionLock.current = false
+      setPendingAction('')
+    }
+  }, [completed, conflict, datasetSeconds, historicalView, loadSession, order.active, pendingAction, propMode, rememberSession, replay, sessionId, state.status, workspace])
   const toggleReplay = () => {
     if (propMode && !propReadyToAdvance) return
     if (!isPlaying) { lastReplayDispatch.current = performance.now(); setSelectingReplayBar(false); setChartNotice('') }
@@ -1088,8 +1196,8 @@ export default function ReplayWorkspace({ workspace, query }) {
                   {advancedChart ? <LegacyReplayToolbar workspace={workspace} theme={theme} speed={speed} onSpeed={setSpeed}
                     interval={effectiveReplayInterval} datasetSeconds={datasetSeconds} sync={replaySync} syncAvailable={Boolean(nativeHeaderSlots)}
                     onSync={value => { setIsPlaying(false); setReplaySync(value) }} onInterval={value => { setIsPlaying(false); setReplaySync(false); setReplayInterval(value) }}
-                    busy={Boolean(pendingAction)} available={!conflict && state.status === 'ready'} forwardOnly={propMode} canBack={cursor > 0 && !propMode} canForward={canReplayForward}
-                    playing={isPlaying} onPlay={toggleReplay} onBack={rewindReplay} onForward={() => advanceReplay()} selecting={selectingReplayBar}
+                    busy={Boolean(pendingAction) && pendingAction !== 'step'} available={!conflict && Boolean(replay) && state.status !== 'error'} forwardOnly={propMode} canBack={cursor > 0 && !propMode} canForward={canReplayForward}
+                    playing={isPlaying} onPlay={toggleReplay} onBack={rewindReplay} onForward={() => advanceReplay()} onJumpEu={jumpToNextEu} canJumpEu={canReplayForward && !order.active} jumpEuReason={order.active ? t('Đóng hoặc hủy lệnh trước khi nhảy tới phiên Âu kế tiếp') : ''} selecting={selectingReplayBar}
                     historical={historicalView} cursor={cursor} canonicalCursor={canonicalCursor} onLatest={() => loadSession(sessionId)}
                     onSelect={() => { setIsPlaying(false); setSelectingReplayBar(current => !current); setChartNotice('') }} />
                     : <ChartFloatingToolbar name="Replay" compactRow={1} storageKey={`tw:chart:replay-toolbar:${workspace}`} initialPosition={{ x: 330, y: 46 }}>
@@ -1103,7 +1211,7 @@ export default function ReplayWorkspace({ workspace, query }) {
                     workspace={workspace} datasetId={replay.payload.dataset_id} datasetSha256={replay.dataset_sha256} viewCursorIndex={replay.view_cursor_index} symbol={replayContext.instrument} assetClass={order.instrument?.asset_class} seconds={activeDataset?.timeframe_seconds || replay.payload.execution?.timeframe_seconds}
                     cutoff={Number(replay.cutoff_timestamp)} stepTail={state.stepTail} theme={theme} levels={priceLevels} orderEditable={!order.disabled} orderCloseable={order.canClose && Boolean(order.active)} onOrderClose={order.close} onOrderEdit={() => { setIsPlaying(false); openPanel('order') }} orderGeneration={`${sessionId}:${revision}:${cursor}`}
                     onOrderDragStart={() => setIsPlaying(false)} tickSize={order.instrument?.tick_size} onOrderPriceChange={order.changePrice} onOrderValidationError={order.reportError} rows={visibleRows} sessionId={sessionId}
-                    viewportRequest={viewportRequest} drawings={drawings.objects} preferredInterval={nativeIntervalRef.current?.sessionId === sessionId ? nativeIntervalRef.current.interval : undefined} onHeaderSlots={slots => { if (slots?.interval) nativeIntervalRef.current = { sessionId, interval: slots.interval }; setNativeHeaderSlots(slots) }} selectingReplayBar={selectingReplayBar} onReplayBarSelect={selectReplayBar} />
+                    viewportRequest={viewportRequest} drawings={drawings.objects} preferredInterval={nativeIntervalRef.current?.sessionId === sessionId ? nativeIntervalRef.current.interval : undefined} fallbackInterval={preferredChartInterval} onPreferredIntervalChange={persistChartInterval} onHeaderSlots={slots => { if (slots?.interval) nativeIntervalRef.current = { sessionId, interval: slots.interval }; setNativeHeaderSlots(slots) }} selectingReplayBar={selectingReplayBar} onReplayBarSelect={selectReplayBar} />
                     : <Suspense fallback={<ChartLoadingState />}><ReplayChart theme={theme} levels={priceLevels} orderEditable={!order.disabled} orderCloseable={order.canClose && Boolean(order.active)} onOrderClose={order.close} orderGeneration={`${sessionId}:${revision}:${cursor}`} onOrderDragStart={() => setIsPlaying(false)} tickSize={order.instrument?.tick_size} onOrderPriceChange={order.changePrice} rows={visibleRows} sessionId={sessionId} chartType={chartType} showVolume={showVolume} showAverage={showAverage} viewportRequest={viewportRequest} drawings={drawings.objects} onCrosshair={setCrosshair} onAnchorSelect={handleChartAnchor} /></Suspense>}
                   <div className="chart-badge chart-badge-left">{replay.payload.dataset_id}</div>
                   <div className="chart-badge chart-badge-right">{replay.historical_view ? t("HISTORICAL CUTOFF") : t("LIVE REPLAY CURSOR")}</div>
@@ -1113,7 +1221,7 @@ export default function ReplayWorkspace({ workspace, query }) {
                   {advancedChart && <div className="legacy-rail-tools"><button type="button" aria-label={t('Cây đối tượng chart')} data-tooltip={t('Cây đối tượng chart')} disabled={!nativeHeaderSlots} aria-pressed={sideOpen && sidePanel==='native-objects'} onClick={() => sideOpen && sidePanel==='native-objects' ? closeSide() : openPanel('native-objects')}><ChartIcon name="layers" /></button></div>}
                   {(advancedChart ? [['order', 'Lệnh mô phỏng', 'place-order', 'Order'], ['goto', 'Đi tới cutoff', 'goto', 'Go To'], ['news', 'Tin tức', 'news', 'News']] : [['order', 'Lệnh mô phỏng', 'order'], ['objects', 'Danh sách đối tượng', 'objects'], ['data', 'Danh sách dữ liệu', 'data'], ['context', 'Chi tiết replay', 'info']]).map(([panel, label, icon, caption]) => <button key={panel} type="button" aria-label={t(label)} data-tooltip={t(label)} aria-pressed={sideOpen && sidePanel === panel} onClick={() => sideOpen && sidePanel === panel ? closeSide() : openPanel(panel)}><ChartIcon name={icon} />{caption && <span>{t(caption)}</span>}</button>)}
                   {advancedChart ? <button type="button" aria-label={t('Journal tại cutoff này')} data-tooltip={t('Journal tại cutoff này')} aria-pressed={sideOpen && sidePanel==='journal'} onClick={() => sideOpen && sidePanel==='journal' ? closeSide() : openPanel('journal')}><ChartIcon name="journal" /><span>{t('Journal')}</span></button> : <a aria-label={t('Journal tại cutoff này')} href={journalHref}><ChartIcon name="journal" /></a>}
-                  {advancedChart && <button type="button" className="legacy-session-settings" aria-label={t('Cài đặt phiên')} data-tooltip={t('Cài đặt phiên')} disabled={state.status !== 'ready' || Boolean(pendingAction) || conflict} onClick={openSessionSettings}><ChartIcon name="settings" /></button>}
+                  {advancedChart && <button type="button" className="legacy-session-settings" aria-label={t('Cài đặt phiên')} data-tooltip={t('Cài đặt phiên')} disabled={!replay || state.status === 'error' || (Boolean(pendingAction) && pendingAction !== 'step') || conflict} onClick={openSessionSettings}><ChartIcon name="settings" /></button>}
                   {advancedChart && <button type="button" className="legacy-mobile-theme" onClick={() => applyAppearance({ ...appearance, theme: theme === 'dark' ? 'light' : 'dark' })} aria-label={theme === 'dark' ? t("Chuyển giao diện sáng") : t("Chuyển giao diện tối")}><ChartIcon name={theme === 'dark' ? 'moon' : 'sun'} /></button>}
                   </div>
                 </nav>
@@ -1134,7 +1242,7 @@ export default function ReplayWorkspace({ workspace, query }) {
                 <div className="chart-bottom-status"><span className="status-dot" /> {t("Paper replay")} <strong>{replayContext.instrument}</strong></div>
               </div>
 
-              {advancedChart ? <LegacyTradingBar key={`${workspace}:${sessionId}`} workspace={workspace} sessionId={sessionId} order={order} onPresetChange={publishScalperPreset} analyticsHref={propAnalyticsHref || routeHref('analytics', { surface: 'workspace' })} propRulesAction={propMode ? { label: t('Prop Firm Rules'), onClick: () => setPropRulesOpen(true) } : null} symbol={replayContext.instrument} theme={theme} readStatus={<TestingResourceStatus state={state.status === 'loading' ? 'refreshing' : state.status === 'error' ? 'stale' : 'ready'} resource="phiên replay" detail={state.status === 'error' ? `${t('Không đọc được replay:')} ${t(state.error)} · ${t('Đang giữ cutoff {cutoff} UTC.', { cutoff: replay.cutoff_timestamp })}` : undefined} />} /> : <div className="chart-trading-bar" role="group" aria-label={t("Giao dịch mô phỏng")}>
+              {advancedChart ? <LegacyTradingBar key={`${workspace}:${sessionId}`} workspace={workspace} sessionId={sessionId} order={order} stepInFlight={Boolean(replay) && !conflict && !historicalView && !completed && !propSyncPending && !assetClockStale && state.status !== 'error' && (!pendingAction || pendingAction === 'step') && (pendingAction === 'step' || state.status === 'loading')} onPresetChange={publishScalperPreset} analyticsHref={propAnalyticsHref || routeHref('analytics', { surface: 'workspace' })} propRulesAction={propMode ? { label: t('Prop Firm Rules'), onClick: () => setPropRulesOpen(true) } : null} symbol={replayContext.instrument} theme={theme} readStatus={<TestingResourceStatus state={state.status === 'loading' ? 'refreshing' : state.status === 'error' ? 'stale' : 'ready'} resource="phiên replay" detail={state.status === 'error' ? `${t('Không đọc được replay:')} ${t(state.error)} · ${t('Đang giữ cutoff {cutoff} UTC.', { cutoff: replay.cutoff_timestamp })}` : undefined} />} /> : <div className="chart-trading-bar" role="group" aria-label={t("Giao dịch mô phỏng")}>
                 <div className="chart-trading-actions">
                   {['BUY', 'SELL'].map(side => <button key={side} type="button" className={side.toLowerCase()} disabled={order.disabled || Boolean(order.active)} onClick={() => beginOrder(side)} data-tooltip={t('{quote} mô phỏng tại cutoff; khớp tại giá hiện tại', { quote: side === 'BUY' ? 'Ask' : 'Bid' })}>{side === 'BUY' ? t("Buy") : t("Sell")} <strong>{formatPrice(side === 'BUY' ? quotes.ask : quotes.bid)}</strong></button>)}
                   <label>{t("Size")}<input aria-label={t("Khối lượng nhanh")} type="number" min={order.instrument?.quantity_min || '0'} step={order.instrument?.quantity_step || 'any'} value={order.draft.quantity} disabled={order.disabled || Boolean(order.active)} onChange={event => order.setDraft(current => ({ ...current, quantity: event.target.value }))} /></label>
@@ -1305,7 +1413,7 @@ export default function ReplayWorkspace({ workspace, query }) {
               </>}
               </>}
             </aside>}
-            {orderModalOpen && <LegacyOrderDialog order={order} blockedReason={orderBlockedReason} theme={theme} chartDocument={nativeHeaderSlots?.market?.ownerDocument} onClose={closeSide} onJournal={() => openPanel('journal')} />}
+            {orderModalOpen && <LegacyOrderDialog order={order} blockedReason={orderBlockedReason} theme={theme} chartDocument={nativeHeaderSlots?.market?.ownerDocument} readPositionSetup={nativeHeaderSlots?.positionSetup} onClose={closeSide} onJournal={() => openPanel('journal')} />}
             {advancedChart && goToPopup && <LegacyPopover anchor={goToPopup} theme={theme} label={t('Go To')} onClose={() => setGoToPopup(null)}>
               {!goToCustom ? <>{[['Đầu ngày kế tiếp','Y'],['Tin tức kế tiếp','W'],['Phiên kế tiếp','Z'],['Giá','']].map(([label,key]) => <button type="button" key={label} disabled data-tooltip={t('Chưa có điều hướng này cho dataset')}><span>{t(label)}</span>{key && <kbd>{key}</kbd>}</button>)}<hr /><button type="button" onClick={() => setGoToCustom(true)}>{t('Tùy chỉnh')}</button><p className="legacy-menu-note">{t('Chỉ điều hướng trong dữ liệu đã mở.')}</p></> : <>
                 <h3>{t('Tùy chỉnh')}</h3><form onSubmit={event => { event.preventDefault(); jumpToCursor(); setGoToPopup(null) }}><label>{t('Nến đã mở')}<input type="number" aria-label={t('Số nến cutoff')} min="0" max={canonicalCursor} step="1" value={jumpDraft} onChange={event => setJumpDraft(event.target.value)} /></label><button type="submit" disabled={conflict || Boolean(pendingAction) || state.status!=='ready' || !Number.isInteger(Number(jumpDraft)) || Number(jumpDraft)<0 || Number(jumpDraft)>canonicalCursor || Number(jumpDraft)===cursor}>{t('Mở cutoff này')}</button></form><form onSubmit={event => { event.preventDefault(); goToDate() }}><label>{t('Đi tới thời điểm đã mở')}<ProjectDateInput type="datetime-local" value={goToDateDraft} onChange={event => setGoToDateDraft(event.target.value)} /></label><button type="submit" disabled={!goToDateDraft || Boolean(pendingAction)}>{t('Mở cutoff theo thời điểm')}</button></form>

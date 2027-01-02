@@ -38,6 +38,13 @@ export function timezoneOptionsAt(at = new Date(), zones = chartTimezones) {
   return zones.map(value => ({ value, label: `(${timezoneLabel(value, at)}) ${value.replaceAll('_', ' ')}`, searchText: value }))
 }
 const dateFormatters = new Map()
+const clockFormatters = new Map()
+export function formatClockTime(seconds, timeZone = zone) {
+  const sec = Number(seconds)
+  if (!Number.isFinite(sec)) return ''
+  if (!clockFormatters.has(timeZone)) clockFormatters.set(timeZone, new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }))
+  return clockFormatters.get(timeZone).format(sec * 1000)
+}
 export function zonedDateKey(value, timeZone = zone) {
   const date = value instanceof Date ? value : new Date(value)
   if (!Number.isFinite(date.getTime())) return ''
@@ -65,6 +72,11 @@ export function dateRangeBoundary(date, end = false, timeZone = zone) {
   return new Date(dayBoundary(next, timeZone) - (end ? 1 : 0)).toISOString()
 }
 export const chartTimezone = () => zone === 'UTC' ? 'Etc/UTC' : zone === 'Asia/Saigon' ? 'Asia/Ho_Chi_Minh' : zone
+export function normalizeChartTimezone(value) {
+  if (value === 'Etc/UTC') return 'UTC'
+  if (value === 'Asia/Saigon') return 'Asia/Ho_Chi_Minh'
+  return validTimezone(value) ? value : null
+}
 
 export function instantToWall(value, timeZone = zone) {
   if (value === null || value === undefined || value === '') return ''

@@ -3,7 +3,7 @@ import { currencyLabel } from './moneyFormat.js'
 import { useEffect, useRef, useState } from 'react'
 import { useTestingLocale } from './testingLocale.jsx'
 import { DEFAULT_COST_MODEL, RiskPreview, validateDraft } from './TradeWorkspace.jsx'
-import { finiteNumber, marketQuotes, orderDraft, protectionReference, replayAtCutoff, replayOrderPreview, validateEntry } from './replayOrderModel.js'
+import { finiteNumber, marketQuotes, orderDraft, positionSetupFromShape, protectionReference, replayAtCutoff, replayOrderPreview, validateEntry } from './replayOrderModel.js'
 import { useReplayTickOptions } from './useReplayTickOptions.js'
 import FxSelect from './FxSelect.jsx'
 import OrderEntryFields from './OrderEntryFields.jsx'
@@ -109,7 +109,80 @@ export function useChartOrder({ workspace, replay, dataset, ready, blocked, clos
       setPending(false)
     }
   }
+  const movePendingEntry = async price => {
+    const pendingOrder = execution?.pending_market_order
+    if (disabled || busy.current || !pendingOrder || !['limit', 'stop'].includes(pendingOrder.order_type) || !(price > 0)) return false
+    const nextEntry = String(price)
+    const nextQuotes = marketQuotes(replay)
+    const entryError = validateEntry({ side: pendingOrder.side, orderType: pendingOrder.order_type, entryPrice: nextEntry }, nextQuotes, instrument)
+    if (entryError) { setNotice({ kind: 'error', title: 'Order Error', message: entryError }); return false }
+    const stopLoss = pendingOrder.stop_loss ? String(pendingOrder.stop_loss) : ''
+    const takeProfit = pendingOrder.take_profit ? String(pendingOrder.take_profit) : ''
+    const bracketError = validateDraft({
+      side: pendingOrder.side,
+      quantity: String(pendingOrder.quantity),
+      stopLoss,
+      takeProfit,
+      protectionEnabled: { stopLoss: Boolean(stopLoss), takeProfit: Boolean(takeProfit) },
+    }, price, { optionalProtection: true })
+    if (bracketError) { setNotice({ kind: 'error', title: 'Order Error', message: bracketError }); return false }
+    if (pendingOrder.take_profits?.length) {
+      const buy = pendingOrder.side === 'BUY'
+      if (pendingOrder.take_profits.some(item => !(buy ? Number(item.price) > price : Number(item.price) < price))) {
+        setNotice({ kind: 'error', title: 'Order Error', message: buy ? 'Giá vào lệnh BUY phải thấp hơn Take Profit.' : 'Giá vào lệnh SELL phải cao hơn Take Profit.' })
+        return false
+      }
+    }
+    const origin = currentContext.current
+    busy.current = true
+    setPending(true)
+    setNotice(null)
+    let cancelled = null
+    try {
+      // Backend has no in-place pending-entry modify route; cancel + re-place keeps
+      // ledger history and hash chains valid while preserving SL/TP/partial targets.
+      cancelled = await submit('orders/close', {
+        operation_id: `move-cancel-${crypto.randomUUID()}`,
+        target_id: pendingOrder.operation_id,
+      }, replay.revision)
+      if (!cancelled) return false
+      if (currentContext.current !== origin) throw new Error('Phiên hoặc cutoff đã thay đổi sau khi hủy lệnh cũ; hãy kiểm tra lệnh chờ.')
+      const replaced = await submit('orders/market', {
+        operation_id: `move-entry-${crypto.randomUUID()}`,
+        execution_timing: 'pending',
+        order_type: pendingOrder.order_type,
+        entry_price: nextEntry,
+        side: pendingOrder.side,
+        quantity: String(pendingOrder.quantity),
+        stop_loss: pendingOrder.stop_loss ?? null,
+        take_profit: pendingOrder.take_profit ?? null,
+        ...(pendingOrder.take_profits?.length ? {
+          take_profits: pendingOrder.take_profits.map(item => ({
+            target_id: item.target_id,
+            price: String(item.price),
+            quantity: String(item.quantity),
+          })),
+        } : {}),
+      }, cancelled.revision)
+      if (!replaced?.payload?.execution?.pending_market_order) {
+        throw new Error('Đã hủy lệnh cũ nhưng chưa đặt lại được lệnh chờ mới; hãy kiểm tra lại.')
+      }
+      setNotice({ kind: 'ok', text: `Đã dời ${pendingOrder.side} ${pendingOrder.order_type.toUpperCase()} sang ${nextEntry}.` })
+      return true
+    } catch (error) {
+      setNotice({
+        kind: 'error',
+        title: 'Order Error',
+        message: cancelled ? `Đã hủy lệnh cũ nhưng đặt lại lỗi: ${error.message}` : error.message,
+      })
+      return false
+    } finally {
+      busy.current = false
+      setPending(false)
+    }
+  }
   const changePrice = (kind, price) => {
+    if (kind === 'entry') return movePendingEntry(price)
     if (disabled || (price !== null && !(price > 0))) return
     const targetId = kind.startsWith('target:') ? kind.slice(7) : null
     const next = { ...draft }
@@ -197,7 +270,7 @@ export function useChartOrder({ workspace, replay, dataset, ready, blocked, clos
       const nextExecution = nextReplay.payload.execution
       if (endpoint === 'orders/quick') {
         const position = nextExecution?.position
-        if (!position) throw new Error(nextExecution?.ledger?.at(-2)?.details?.reason === 'insufficient_research_margin' ? 'Không đủ margin để mở vị thế.' : 'Không mở được vị thế.')
+        if (!position) throw new Error((nextExecution?.ledger ?? nextExecution?.recent_events)?.at(-2)?.details?.reason === 'insufficient_research_margin' ? 'Không đủ margin để mở vị thế.' : 'Không mở được vị thế.')
         setNotice({ kind: 'ok', order: { status: 'executed', side, symbol: nextExecution.instrument_spec?.instrument_id || '-', quantity: String(position.quantity), price: String(position.entry_fill) } })
         return true
       }
@@ -225,7 +298,28 @@ export function useChartOrder({ workspace, replay, dataset, ready, blocked, clos
     target_id: execution.position?.position_id || execution.pending_market_order.operation_id,
     ...(typeof quantity === 'string' ? { quantity } : {}),
   })
-  return { clearNotice: () => setNotice(null), resetDraft: () => setDraft(orderDraft(replay, instrument)), draft, setDraft, execution, account, assetStates, instrument, costs, active, reference, disabled, pending, pendingOrder: pendingOrder?.context === context ? pendingOrder : null, notice, quickTrade, close, canClose: ready && !closeBlocked && !pending, startingBalance, configuredBalance: replay?.payload?.starting_balance, configuredCurrency: replay?.payload?.starting_balance_ccy, setStartingBalance, spread, setSpread, tick, canInitialize, canPreviewProtection, initialize, save, changePrice, reportError, chooseSide, chooseType, conditionalOrders: replay?.execution_capabilities?.conditional_orders === true, partialTakeProfit: replay?.execution_capabilities?.partial_take_profit === true, executionConfig }
+  const applyPositionSetup = setup => {
+    if (!setup || active || disabled) return false
+    setDraft(current => ({
+      ...current,
+      side: setup.side,
+      orderType: setup.orderType,
+      ...(setup.orderType !== 'market' ? { entryPrice: setup.entryPrice } : {}),
+      stopLoss: setup.stopLoss,
+      takeProfit: setup.takeProfit,
+      takeProfits: [],
+      protectionEnabled: { stopLoss: Boolean(setup.stopLoss), takeProfit: Boolean(setup.takeProfit) },
+    }))
+    setNotice({ kind: 'ok', text: setup.side === 'SELL' ? 'Đã lấy từ thế giá SELL trên biểu đồ' : 'Đã lấy từ thế giá BUY trên biểu đồ' })
+    return true
+  }
+  const resetDraft = (shape = null) => {
+    const setup = !active && shape ? positionSetupFromShape(shape, { tickSize: instrument?.tick_size, quotes, conditionalOrders: replay?.execution_capabilities?.conditional_orders === true }) : null
+    if (setup) { applyPositionSetup(setup); return setup }
+    setDraft(orderDraft(replay, instrument))
+    return null
+  }
+  return { clearNotice: () => setNotice(null), resetDraft, applyPositionSetup, draft, setDraft, execution, account, assetStates, instrument, costs, active, reference, disabled, pending, pendingOrder: pendingOrder?.context === context ? pendingOrder : null, notice, quickTrade, close, canClose: ready && !closeBlocked && !pending, startingBalance, configuredBalance: replay?.payload?.starting_balance, configuredCurrency: replay?.payload?.starting_balance_ccy, setStartingBalance, spread, setSpread, tick, canInitialize, canPreviewProtection, initialize, save, changePrice, reportError, chooseSide, chooseType, conditionalOrders: replay?.execution_capabilities?.conditional_orders === true, partialTakeProfit: replay?.execution_capabilities?.partial_take_profit === true, executionConfig }
 }
 
 function ProtectionRiskSizing({ order, entry }) {
@@ -352,7 +446,7 @@ function LegacyOrderForm({ order, blockedReason, onClose, onJournal }) {
     {!active && <div className="legacy-protection-row is-unavailable" data-tooltip={t('Chưa hỗ trợ tự dời SL về hòa vốn')}><label><input type="checkbox" role="switch" disabled />Auto Break-even</label><small>{t('Sắp có')}</small></div>}
     {!active && <><label>{t('Chiến lược')}<FxSelect className="is-field" label="Chiến lược" value="session" disabled options={[{ value: 'session', label: t('Mặc định của phiên') }]} /></label><button type="button" className="legacy-strategy-create" disabled>{t('+ Tạo chiến lược mới')}</button></>}
     {blockedReason && <p role="status">{t(blockedReason)}</p>}
-    {order.notice && <p role={order.notice.kind === 'error' ? 'alert' : 'status'}>{order.notice.title ? <><strong>{t(order.notice.title)}</strong> {t(order.notice.message, order.notice.values)}</> : t(order.notice.text)}</p>}
+    {order.notice && <p role={order.notice.kind === 'error' ? 'alert' : 'status'}>{order.notice.title ? <><strong>{t(order.notice.title)}</strong> {t(order.notice.message, order.notice.values)}</> : t(order.notice.text, order.notice.values)}</p>}
     <footer>{!active && <label><input type="checkbox" checked={journal} onChange={event => setJournal(event.target.checked)} />{t('Mở nhật ký sau khi đặt lệnh')}</label>}<button type="button" onClick={onClose}>{t('Hủy')}</button><button type="submit" className="legacy-order-save" disabled={disabled || !changed}>{t(order.pending ? 'Đang lưu…' : active ? 'Confirm' : !changed ? 'Không có thay đổi' : 'Save')}</button></footer>
   </form></>
 }

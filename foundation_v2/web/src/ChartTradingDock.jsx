@@ -6,7 +6,8 @@ import LegacyModal from './LegacyModal.jsx'
 import FxSelect from './FxSelect.jsx'
 import { useTestingLocale } from './testingLocale.jsx'
 import { finiteNumber } from './replayOrderModel.js'
-import { defaultScalperPreset, readScalperPreset, scalperPresetStorageKey, scalperProtection } from './legacyScalperPreset.js'
+import { defaultScalperPreset, readScalperPreset, scalperPresetStorageKey, scalperProtection, scalperRiskReward } from './legacyScalperPreset.js'
+import { formatRiskReward } from './replayOrderLabels.js'
 import './LegacyTradingBar.css'
 
 // Shared chart UI only. Each adapter owns validation, execution and receipts.
@@ -175,6 +176,10 @@ export default function ChartTradingDock({ workspace, scopeId, instrument, refer
       {[['stop', 'Stop loss'], ['target', 'Take profit']].map(([key, label]) => <fieldset key={key}><label className="legacy-scalper-toggle"><input type="checkbox" role="switch" checked={draft[key].enabled} onChange={event => setDraft(current => ({ ...current, [key]: { ...current[key], enabled: event.target.checked } }))} /><span>{t(label)}</span></label><div className={`legacy-scalper-distance ${!draft[key].enabled ? 'is-off' : ''}`}><input aria-label={t('Khoảng cách {name}', { name: label })} type="number" min="0.00000001" step="any" required disabled={!draft[key].enabled} value={draft[key].enabled ? draft[key].value : ''} onChange={event => setDraft(current => ({ ...current, [key]: { ...current[key], value: event.target.value } }))} /><div className="legacy-scalper-units" role="group" aria-label={t('Đơn vị {name}', { name: label })}>{[['percent', '%'], ['pips', 'Pips'], ...((instrument?.asset_class !== 'fx' || !(Number(instrument?.pip_size) > 0)) && Number(instrument?.tick_size) > 0 ? [['ticks', 'Ticks']] : [])].map(([unit, caption]) => <button key={unit} type="button" aria-pressed={draft[key].unit === unit} disabled={!draft[key].enabled || (unit === 'pips' && !(Number(instrument?.pip_size) > 0)) || (unit === 'ticks' && !(Number(instrument?.tick_size) > 0))} onClick={() => setDraft(current => ({ ...current, [key]: { ...current[key], unit } }))}>{caption}</button>)}</div></div></fieldset>)}
       <label className="legacy-scalper-toggle is-unavailable" data-tooltip={t('Chưa hỗ trợ tự dời SL về hòa vốn')}><input type="checkbox" role="switch" disabled /><span>Auto Break-even</span></label>
       <label>{t('Chiến lược')}<FxSelect className="is-field" label="Chiến lược" value="session" disabled options={[{ value:'session', label:'Mặc định của phiên' }]} /></label>
+      {(() => {
+        const rrText = formatRiskReward(scalperRiskReward(draft, reference, instrument))
+        return rrText ? <div className="legacy-scalper-rr"><span>{t('Tỷ lệ RR dự kiến')}</span><strong>1:{rrText.slice(0, -1)} · {rrText}</strong></div> : null
+      })()}
       {error && <p role="alert">{t(error)}</p>}
       <footer><button type="button" onClick={() => { setScalperAnchor(null); setError('') }}>{t('Discard')}</button><button type="submit" className="legacy-scalper-save" disabled={settingsDisabled}>{t('Save')}</button></footer>
     </form></LegacyModal>}

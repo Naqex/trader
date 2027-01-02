@@ -11,11 +11,16 @@ function invalid() {
 
 function executionBase(replay) {
   const execution = replay?.payload?.execution
-  if (execution == null) return { sequence: 0, ledger: [] }
-  if (!isObject(execution) || !sequence(execution.event_sequence) || !Array.isArray(execution.ledger)
+  if (execution == null) return { sequence: 0, ledger: [], omitted: false }
+  if (!isObject(execution) || !sequence(execution.event_sequence)) return null
+  if (replay?.execution_ledger_mode === 'omitted') {
+    if (replay.payload?.asset_states || Object.hasOwn(execution, 'ledger')) return null
+    return { sequence: execution.event_sequence, ledger: null, omitted: true }
+  }
+  if (!Array.isArray(execution.ledger)
       || execution.ledger.length !== execution.event_sequence
       || (execution.event_sequence > 0 && execution.ledger.at(-1)?.sequence !== execution.event_sequence)) return null
-  return { sequence: execution.event_sequence, ledger: execution.ledger }
+  return { sequence: execution.event_sequence, ledger: execution.ledger, omitted: false }
 }
 
 // Portfolio snapshots and older runtimes retain their full-response contract.
@@ -52,6 +57,7 @@ function assertEventScope(event, replay) {
 
 export function replayMutationEventsAfter({ replay, appendedEvents }, afterSequence) {
   const execution = executionBase(replay)
+  if (execution?.omitted) return appendedEvents
   const ledger = replay?.payload?.execution?.ledger || []
   if (!execution || !sequence(afterSequence)) return ledger
   const baseSequence = execution.sequence - appendedEvents.length
@@ -104,7 +110,9 @@ export function mergeReplayMutationView(current, response, { workspace, sessionI
     if (event?.sequence !== base.sequence + index + 1) throw invalid()
     assertEventScope(event, current)
   }
-  const execution = { ...head, ledger: base.ledger.concat(response.appended_events) }
+  const execution = base.omitted
+    ? { ...head, recent_events: response.appended_events }
+    : { ...head, ledger: base.ledger.concat(response.appended_events) }
   // Stable configuration references keep a protection-only edit from rebuilding chart/datafeed state.
   for (const key of ['instrument_spec', 'cost_model']) {
     const previous = current.payload.execution?.[key]
@@ -113,6 +121,7 @@ export function mergeReplayMutationView(current, response, { workspace, sessionI
   const replay = { ...current, revision: response.revision, updated_at_utc: response.updated_at_utc,
     execution_capabilities: response.execution_capabilities ?? current.execution_capabilities,
     execution_view_status: response.execution_view_status,
+    ...(base.omitted ? { execution_ledger_mode: 'omitted', execution_events: response.appended_events } : {}),
     payload: { ...current.payload, ...patch, execution } }
   return { replay, appendedEvents: response.appended_events, compact: true }
 }

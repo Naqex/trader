@@ -1,13 +1,15 @@
-import { chartTimezone } from './timezone.js'
+import { chartTimezone, formatClockTime, getTimezone, normalizeChartTimezone, setTimezone } from './timezone.js'
 import { nativeChartPalette } from './nativeChartPalette.js'
 import { useTestingLocale } from './testingLocale.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { createAdvancedReplayDatafeed } from './advancedReplayDatafeed.js'
 import { createLiveChartDatafeed } from './liveChartDatafeed.js'
 import { createReplayChartWindowReader } from './replayChartWindow.js'
-import { readChartSnapshot, writeChartSnapshot } from './advancedChartStorage.js'
+import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChartSnapshot, writeChartSnapshot } from './advancedChartStorage.js'
 import { createChartSave } from './advancedChartSave.js'
 import { bindBrowserChartAnnotations } from './browserChartAnnotations.js'
+import { createSessionLabelsOverlay, createTradingSessionsIndicators, TRADING_SESSIONS_STUDY_NAME } from './tradingSessionsIndicator.js'
+import { aggregateM1RowsToH1Bars, analyzeH1Context, createH1CoachHudOverlay, mergeH1Bars, readH1ZonesEnabled, writeH1ZonesEnabled } from './h1CoachZones.js'
 import ChartLoadingState from './ChartLoadingState.jsx'
 import { createAdvancedOrderOverlay, readOrderPriceScale } from './advancedOrderOverlay.js'
 import { orderPriceColor, orderKinds } from './replayOrderLabels.js'
@@ -86,9 +88,10 @@ export default function TradingViewReplayChart(props) {
   const storageKey = marketMode === 'live' ? `tw:advanced-chart:live:v1:${workspace}:${sessionId}:${datasetId}` : `tw:advanced-chart:v1:${workspace}:${sessionId}:${datasetId}`
 
   useEffect(() => {
-    let cancelled = false, layoutSave, historyReader, saveState = 'saved', restoringImports = false, importedShapes = []
+    let cancelled = false, layoutSave, historyReader, saveState = 'saved', restoringImports = false, importedShapes = [], autoZoneShapes = []
     let widget, adapter, chart, headerSlots, headerObserver, nativeHeader, chartReady = false, renderingOverlays = false, fittedLevels = '', reservedWidth = -1, chromeWidth = -1, chromeHeight = -1, resizeFrame = 0, publishFrame = 0
-    let orderOverlay
+    let orderOverlay, sessionLabelsOverlay, h1HudOverlay, handleTimezoneChange
+    let h1Bars = [], h1LoadedHour = null, h1LastCutoff = null, h1FetchedFromDb = false, h1Loading = false, h1Error = false, h1ZonesEnabled = readH1ZonesEnabled(typeof localStorage !== 'undefined' ? localStorage : null, workspace), h1Context = null, h1RequestSeq = 0, h1FetchTimer = 0, srcdocTimer = 0, lastAutoZoneSignature = '', lastH1RefreshKey = ''
     const lineByKind = new Map(), lineSignatures = new Map()
     const resizeChrome = () => {
       const frame = host.current?.querySelector('iframe'), canvas = host.current?.closest('.chart-canvas')
@@ -106,7 +109,7 @@ export default function TradingViewReplayChart(props) {
         const current = host.current?.querySelector('iframe')
         if (current?.isConnected) {
           current.contentWindow?.dispatchEvent(new Event('resize'))
-          resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; if (!cancelled) orderOverlay?.sync() })
+          resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; if (!cancelled) { orderOverlay?.sync(); sessionLabelsOverlay?.sync(); h1HudOverlay?.sync() } })
         }
       })
     }
@@ -121,7 +124,192 @@ export default function TradingViewReplayChart(props) {
     setStatus('loading'); setMessage('')
     const save = () => layoutSave?.save()
     const scheduleSave = () => { if (chartReady && !restoringImports && !renderingOverlays) layoutSave?.dirty() }
-    const clearOrderHandles = () => { orderOverlay?.destroy(); orderOverlay = null }
+    const clearAutoZones = () => {
+      lastAutoZoneSignature = ''
+      if (!chart || !autoZoneShapes.length) { autoZoneShapes = []; return }
+      const prev = restoringImports
+      restoringImports = true
+      try {
+        const existing = new Set(chart.getAllShapes().map(shape => shape.id))
+        for (const id of autoZoneShapes) if (existing.has(id)) chart.removeEntity(id)
+      } finally {
+        autoZoneShapes = []
+        restoringImports = prev
+      }
+    }
+    const drawAutoZones = (force = false) => {
+      if (cancelled || !chart || !chartReady) return
+      const zones = h1ZonesEnabled && marketMode !== 'live' ? (h1Context?.zones || []) : []
+      const nextSignature = `${h1ZonesEnabled}|${zones.map(z => `${z.side}:${z.startSec}:${z.top}:${z.bottom}`).join(',')}`
+      if (!force && nextSignature === lastAutoZoneSignature) return
+      clearAutoZones()
+      lastAutoZoneSignature = nextSignature
+      if (!zones.length) return
+      const cutoffSec = Math.floor(Number(latest.current.cutoff))
+      if (!Number.isFinite(cutoffSec)) return
+      const prev = restoringImports
+      restoringImports = true
+      try {
+        for (const zone of zones) {
+          const endSec = Math.max(zone.startSec + 3600, cutoffSec)
+          const color = zone.side === 'supply' ? '#f43f5e' : '#10b981'
+          const borderColor = zone.side === 'supply' ? 'rgba(244, 63, 94, 0.65)' : 'rgba(16, 185, 129, 0.65)'
+          const baseOpts = { lock: true, disableSelection: true, disableSave: true, disableUndo: true, showInObjectsTree: false }
+          const fillId = chart.createMultipointShape(
+            [{ time: zone.startSec, price: zone.top }, { time: endSec, price: zone.bottom }],
+            {
+              ...baseOpts,
+              shape: 'rectangle',
+              overrides: {
+                // Keep rectangle fill borderless so extendRight never leaves a vertical seam at cutoff;
+                // draw crisp top, bottom, and left outer edges separately below.
+                color: 'rgba(0, 0, 0, 0)',
+                backgroundColor: color,
+                transparency: 88,
+                linewidth: 0,
+                extendRight: true,
+                fillBackground: true,
+                showLabel: false,
+              },
+            },
+          )
+          if (fillId) autoZoneShapes.push(fillId)
+          for (const price of [zone.top, zone.bottom]) {
+            const rayId = chart.createShape(
+              { time: zone.startSec, price },
+              {
+                ...baseOpts,
+                shape: 'horizontal_ray',
+                overrides: { linecolor: borderColor, linewidth: 1, linestyle: 0, showPrice: false, showLabel: false },
+              },
+            )
+            if (rayId) autoZoneShapes.push(rayId)
+          }
+          const leftId = chart.createMultipointShape(
+            [{ time: zone.startSec, price: zone.top }, { time: zone.startSec, price: zone.bottom }],
+            {
+              ...baseOpts,
+              shape: 'trend_line',
+              overrides: { linecolor: borderColor, linewidth: 1, linestyle: 0, extendLeft: false, extendRight: false, showLabel: false },
+            },
+          )
+          if (leftId) autoZoneShapes.push(leftId)
+        }
+      } catch { /* Optional auto-zone overlay; ignore transient shape API errors. */ }
+      finally { restoringImports = prev }
+    }
+    const refreshH1Coach = (forceFetch = false, deferMs = 0) => {
+      if (cancelled || !chart || !chartReady || marketMode === 'live' || !historyReader) return
+      const state = latest.current
+      const cutoffSec = Math.floor(Number(state.cutoff))
+      const cursorIndex = state.viewCursorIndex
+      const currentPrice = state.rows?.at?.(-1)?.close
+      if (!Number.isFinite(cutoffSec) || !Number.isInteger(cursorIndex) || cursorIndex < 0) return
+      const hourBucket = Math.floor(cutoffSec / 3600)
+      const refreshKey = `${hourBucket}|${currentPrice ?? ''}|${tickSize ?? ''}`
+      const updateContext = () => {
+        h1Context = analyzeH1Context(h1Bars, cutoffSec, currentPrice, tickSize)
+        lastH1RefreshKey = refreshKey
+        drawAutoZones()
+        h1HudOverlay?.sync()
+      }
+      const sameLoadedHour = h1FetchedFromDb && h1LoadedHour === hourBucket && h1Bars.length
+      const forwardWithinWindow = h1FetchedFromDb && h1LastCutoff !== null && cutoffSec >= h1LastCutoff && hourBucket - h1LoadedHour <= 24
+      if (!forceFetch && (sameLoadedHour || forwardWithinWindow) && h1Bars.length) {
+        if (hourBucket > h1LoadedHour) {
+          h1Bars = mergeH1Bars(h1Bars, aggregateM1RowsToH1Bars(state.rows, cutoffSec))
+          h1LoadedHour = hourBucket
+        }
+        h1RequestSeq++
+        h1Loading = false
+        h1Error = false
+        h1LastCutoff = cutoffSec
+        if (refreshKey === lastH1RefreshKey) {
+          drawAutoZones()
+          h1HudOverlay?.sync()
+          return
+        }
+        updateContext()
+        return
+      }
+      // Instant local H1 seed (or causal slice of already-loaded bars) so HUD never lags behind a rewind/startup.
+      if (h1Bars.length) {
+        updateContext()
+      } else if (state.rows?.length) {
+        const seeded = aggregateM1RowsToH1Bars(state.rows, cutoffSec)
+        if (seeded.length) {
+          h1Bars = seeded
+          updateContext()
+        }
+      }
+      const startFetch = () => {
+        if (cancelled) return
+        const seq = ++h1RequestSeq
+        h1Loading = true; h1Error = false
+        h1HudOverlay?.sync()
+        historyReader.read({ resolution: '60', countBack: 96, cursorIndex, cutoff: cutoffSec }).then(bars => {
+          if (cancelled || seq !== h1RequestSeq) return
+          h1Bars = bars
+          h1LoadedHour = hourBucket
+          h1LastCutoff = cutoffSec
+          h1FetchedFromDb = true
+          h1Loading = false
+          h1Error = false
+          updateContext()
+        }).catch(error => {
+          if (cancelled || seq !== h1RequestSeq || error?.name === 'AbortError') return
+          h1Loading = false
+          h1Error = true
+          h1HudOverlay?.sync()
+        })
+      }
+      clearTimeout(h1FetchTimer)
+      if (deferMs > 0) h1FetchTimer = setTimeout(startFetch, deferMs)
+      else startFetch()
+    }
+    const clearOrderHandles = () => { clearAutoZones(); orderOverlay?.destroy(); orderOverlay = null; sessionLabelsOverlay?.destroy(); sessionLabelsOverlay = null; h1HudOverlay?.destroy(); h1HudOverlay = null }
+    const syncReplayClockDisplay = () => {
+      if (cancelled || marketMode === 'live') return
+      try {
+        const doc = host.current?.querySelector('iframe')?.contentDocument
+        const btn = doc?.querySelector('[data-name="time-zone-menu"]')
+        if (!btn) return
+        const tz = normalizeChartTimezone(chart?.getTimezoneApi?.()?.getTimezone?.()?.id) || getTimezone()
+        const hhmmss = formatClockTime(latest.current.cutoff, tz)
+        if (!hhmmss) return
+        // TradingView updates this button on a 1s setInterval; rewrite only the HH:mm:ss
+        // prefix inside its existing text node so steps reflect immediately while preserving
+        // its own timezone suffix and React node identity.
+        const walker = doc.createTreeWalker(btn, 4)
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const text = node.nodeValue
+          if (text && /^\d{2}:\d{2}:\d{2}\s+\(/.test(text)) {
+            const next = text.replace(/^\d{2}:\d{2}:\d{2}/, hhmmss)
+            if (next !== text) node.nodeValue = next
+            break
+          }
+        }
+      } catch { /* Cosmetic clock sync; ignore if library DOM differs. */ }
+    }
+    const pinReplayClock = () => {
+      if (cancelled || marketMode === 'live') return
+      try {
+        const api = host.current?.querySelector('iframe')?.contentWindow?.ChartApiInstance
+        if (api && !api.__naqexReplayClockPinned) {
+          api.__naqexReplayClockPinned = true
+          api.serverTimeOffset = () => {
+            const cutoffSec = Number(latest.current.cutoff)
+            return Number.isFinite(cutoffSec) ? cutoffSec - Date.now() / 1000 : 0
+          }
+          api.getCurrentUTCTime = () => {
+            const cutoffSec = Number(latest.current.cutoff)
+            return Number.isFinite(cutoffSec) ? cutoffSec : Date.now() / 1000
+          }
+          api.serverTime = () => api.getCurrentUTCTime() * 1000
+        }
+      } catch { /* Cosmetic clock pin; ignore if library internals differ. */ }
+      syncReplayClockDisplay()
+    }
     const orderPane = () => {
       const frame = host.current?.querySelector('iframe'), doc = frame?.contentDocument
       const priceScale = readOrderPriceScale(chart)
@@ -146,6 +334,26 @@ export default function TradingViewReplayChart(props) {
         t,
       })
       orderOverlay.sync()
+      sessionLabelsOverlay ??= createSessionLabelsOverlay({ getChart: () => (cancelled ? null : chart), getPane: orderPane })
+      sessionLabelsOverlay.scheduleSync()
+      h1HudOverlay ??= createH1CoachHudOverlay({
+        getState: () => ({
+          visible: marketMode !== 'live' && Boolean(historyReader),
+          theme: latest.current.theme,
+          enabled: h1ZonesEnabled,
+          loading: h1Loading,
+          error: h1Error,
+          context: h1Context,
+        }),
+        getPane: orderPane,
+        onToggleZones: () => {
+          h1ZonesEnabled = !h1ZonesEnabled
+          writeH1ZonesEnabled(typeof localStorage !== 'undefined' ? localStorage : null, workspace, h1ZonesEnabled)
+          drawAutoZones()
+          h1HudOverlay?.sync()
+        },
+      })
+      h1HudOverlay.sync()
     }
     const saveShortcut = event => {
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's') { event.preventDefault(); save() }
@@ -168,13 +376,16 @@ export default function TradingViewReplayChart(props) {
       try { saved = readChartSnapshot(localStorage, storageKey, Number(current.cutoff)) }
       catch { setMessage('Không đọc được chart đã lưu trên trình duyệt này.') }
       const seriesState = saved?.charts?.[0]?.panes?.flatMap(pane => pane.sources || []).find(source => source.type === 'MainSeries')?.state
-      const restoredInterval = adapter.supported.includes(current.preferredInterval) ? current.preferredInterval : marketMode !== 'live' && adapter.supported.includes(seriesState?.interval) ? seriesState.interval : adapter.interval
+      const restoredInterval = adapter.supported.includes(current.preferredInterval) ? current.preferredInterval : marketMode !== 'live' && adapter.supported.includes(seriesState?.interval) ? seriesState.interval : adapter.supported.includes(current.fallbackInterval) ? current.fallbackInterval : adapter.interval
       if (seriesState) { seriesState.symbol = symbol; seriesState.interval = restoredInterval }
+      const settingsAdapter = createAdvancedChartSettingsAdapter(typeof localStorage !== 'undefined' ? localStorage : null, advancedChartSettingsKey(workspace))
       widget = new window.TradingView.widget({
         container: host.current, library_path: '/charting_library/', datafeed: adapter.datafeed,
         symbol, interval: restoredInterval, locale: locale.slice(0, 2), timezone: chartTimezone(), theme: theme === 'light' ? 'Light' : 'Dark', autosize: true,
         ...(saved ? { saved_data: saved } : {}),
-        custom_css_url: '/chart-legacy.css?v=compact-0.3.0', favorites: { intervals: adapter.supported, chartTypes: ['Candles'] },
+        settings_adapter: settingsAdapter,
+        custom_indicators_getter: PineJS => Promise.resolve(createTradingSessionsIndicators(PineJS)),
+        custom_css_url: '/chart-legacy.css?v=compact-0.3.1', favorites: { intervals: adapter.supported, chartTypes: ['Candles'] },
         header_widget_buttons_mode: 'adaptive',
         auto_save_delay: 1,
         enabled_features: ['seconds_resolution', 'items_favoriting'],
@@ -188,7 +399,15 @@ export default function TradingViewReplayChart(props) {
         const frame = host.current?.querySelector('iframe')
         if (frame) { frame.title = marketMode === 'live' ? `MT5 · ${symbol}` : t('Biểu đồ replay {symbol}', { symbol }); if (frame.contentDocument) frame.contentDocument.title = `Naqex Trader · ${symbol}` }
         chart = widget.activeChart()
-        chart.getTimezoneApi().setTimezone(chartTimezone())
+        const tzApi = chart.getTimezoneApi()
+        tzApi.setTimezone(chartTimezone())
+        handleTimezoneChange = next => {
+          if (cancelled) return
+          const normalized = normalizeChartTimezone(next)
+          if (normalized && normalized !== getTimezone()) setTimezone(normalized)
+          setTimeout(syncReplayClockDisplay, 0)
+        }
+        tzApi.onTimezoneChanged?.().subscribe(null, handleTimezoneChange)
         layoutSave = createChartSave({
           snapshot: callback => widget.save(callback),
           persist: (at, layout) => writeChartSnapshot(localStorage, storageKey, at, layout),
@@ -295,15 +514,29 @@ export default function TradingViewReplayChart(props) {
             widget.applyOverrides(paneAppearance(latest.current.theme))
             applyVolumeAppearance(widget, chart, latest.current.theme)
             hideDefaultVolumeStudies(chart)
+            // Seed/upgrade the trading-sessions highlight once per workspace so users can remove it cleanly afterward.
+            const sessionsSeedKey = `tw:advanced-chart:sessions-seeded:v4:${workspace}`
+            try {
+              const alreadySeeded = localStorage.getItem(sessionsSeedKey) === '1'
+              const existingSessions = chart.getAllStudies().filter(study => study.name === TRADING_SESSIONS_STUDY_NAME)
+              if (!alreadySeeded) {
+                for (const oldStudy of existingSessions) chart.removeEntity(oldStudy.id)
+                chart.createStudy(TRADING_SESSIONS_STUDY_NAME, true, false)
+                localStorage.setItem(sessionsSeedKey, '1')
+                scheduleSave()
+              }
+            } catch { /* Optional visual indicator seeding. */ }
             refresh(); importAnnotations()
             clearTimeout(loadingTimer)
             setStatus('ready')
             chartReady = true
+            pinReplayClock()
+            refreshH1Coach(true, 250)
             publishHeader()
             if (!saved) scheduleSave()
           }).catch(error => { if (!cancelled) { clearTimeout(loadingTimer); setStatus('error'); setMessage(String(error.message || error)) } })
         }
-        instance.current = { widget, adapter, historyReader, chart, refresh, importAnnotations, save, scheduleSave }
+        instance.current = { widget, adapter, historyReader, chart, refresh, importAnnotations, refreshH1Coach, syncReplayClockDisplay, save, scheduleSave }
         if (!(marketMode === 'live' ? adapter.update(latest.current.rows, latest.current.seconds) : adapter.update(latest.current.rows, latest.current.cutoff, latest.current.stepTail))) { historyReader?.reset(); chart.resetData() }
         // Panning keeps playback running; order drag handles pause separately.
         let replayHoverTimestamp = null
@@ -315,10 +548,11 @@ export default function TradingViewReplayChart(props) {
           requestAnimationFrame(() => { if (!cancelled && latest.current.selectingReplayBar && replayHoverTimestamp != null) latest.current.onReplayBarSelect?.(replayHoverTimestamp) })
         })
         widget.subscribe('onAutoSaveNeeded', scheduleSave)
-        widget.subscribe('study_event', scheduleSave)
+        widget.subscribe('study_event', () => { scheduleSave(); sessionLabelsOverlay?.invalidateStudyCache(); sessionLabelsOverlay?.scheduleSync() })
         widget.subscribe('drawing_event', (id, event) => {
           if (restoringImports || renderingOverlays) return
           if (importedShapes.includes(id)) { if (event === 'remove') setTimeout(importAnnotations, 0); return }
+          if (autoZoneShapes.includes(id)) return
           if (['create', 'move', 'remove', 'hide', 'show', 'properties_changed', 'points_changed'].includes(event)) scheduleSave()
         })
         let lastCrosshairTime = NaN
@@ -336,14 +570,25 @@ export default function TradingViewReplayChart(props) {
           setInterval: value => { if (!cancelled && adapter.supported.includes(value)) chart.setResolution(value) },
           setType: value => { if (!cancelled) { latest.current.onOrderDragStart(); chart.setChartType(value) } },
           action: value => { if (!cancelled) { latest.current.onOrderDragStart(); chart.executeActionById(value) } },
-          objects: () => cancelled ? [] : [...chart.getAllStudies().map(item => ({ ...item, kind:'study', visible:chart.getStudyById(item.id).isVisible() })), ...chart.getAllShapes().filter(item => !importedShapes.includes(item.id)).map(item => ({ ...item, kind:'shape', visible:chart.getShapeById(item.id).getProperties().visible !== false }))],
+          objects: () => cancelled ? [] : [...chart.getAllStudies().map(item => ({ ...item, kind:'study', visible:chart.getStudyById(item.id).isVisible() })), ...chart.getAllShapes().filter(item => !importedShapes.includes(item.id) && !autoZoneShapes.includes(item.id)).map(item => ({ ...item, kind:'shape', visible:chart.getShapeById(item.id).getProperties().visible !== false }))],
+          positionSetup: () => {
+            if (cancelled) return null
+            try {
+              const candidates = chart.getAllShapes().filter(item => !importedShapes.includes(item.id) && !autoZoneShapes.includes(item.id) && (item.name === 'long_position' || item.name === 'short_position'))
+              if (!candidates.length) return null
+              const selectedIds = new Set(chart.selection?.().allSources?.() || [])
+              const picked = candidates.find(item => selectedIds.has(item.id)) || candidates.at(-1)
+              const shape = chart.getShapeById(picked.id)
+              return { id: picked.id, name: picked.name, points: shape.getPoints(), properties: shape.getProperties() }
+            } catch { return null }
+          },
           objectAction: (item, action) => {
             if (cancelled) return
             latest.current.onOrderDragStart()
             if (action === 'remove') chart.removeEntity(item.id)
             else if (action === 'visibility') chart.setEntityVisibility(item.id, !item.visible)
             else if (chart.selection().canBeAddedToSelection(item.id)) chart.selection().set(item.id)
-            if (action !== 'select') scheduleSave()
+            if (action !== 'select') { scheduleSave(); sessionLabelsOverlay?.invalidateStudyCache(); sessionLabelsOverlay?.scheduleSync() }
             else publishHeader()
           },
           capture: async (mode = 'download') => {
@@ -389,30 +634,55 @@ export default function TradingViewReplayChart(props) {
           resizeChrome()
           publishHeader()
         })
-        chart.onIntervalChanged().subscribe(null, value => { if(marketMode === 'live')adapter.selectInterval(value); publishHeader(value); scheduleSave() })
-        chart.onVisibleRangeChanged?.().subscribe(null, () => syncOrderHandles())
+        chart.onIntervalChanged().subscribe(null, value => {
+          if (marketMode === 'live') adapter.selectInterval(value)
+          latest.current.onPreferredIntervalChange?.(value)
+          publishHeader(value)
+          sessionLabelsOverlay?.scheduleSync()
+          chart.dataReady(() => { if (!cancelled) drawAutoZones(true) })
+          scheduleSave()
+        })
+        chart.onVisibleRangeChanged?.().subscribe(null, () => {
+          if (latest.current.levels) orderOverlay?.sync()
+          sessionLabelsOverlay?.scheduleSync()
+          h1HudOverlay?.sync()
+        })
         chart.onChartTypeChanged().subscribe(null, () => { publishHeader(); scheduleSave() })
         publishHeader()
         chart.dataReady(ready)
       })
       if (new URLSearchParams(window.location.search).get('chart_iframe') === 'srcdoc') {
         // v23 always navigates to blob:. Some embedded browsers cancel that
-        // navigation; load the same generated document with its original hash.
-        const frame = host.current?.querySelector('iframe')
-        if (!frame || !frame.src.startsWith('blob:')) throw new Error('Advanced Charts v23 iframe source is unavailable.')
-        const source = new URL(frame.src)
-        fetch(source.href.split('#')[0]).then(response => {
-          if (!response.ok) throw new Error('Advanced Charts iframe document could not be loaded.')
-          return response.text()
-        }).then(html => {
-          if (cancelled || !frame.isConnected) return
-          const hash = JSON.stringify(source.hash).replaceAll('<', '\\u003c')
-          frame.srcdoc = html.replace(/<head[^>]*>/i, head => `${head}<script>location.hash=${hash};</script>`)
-        }).catch(error => { if (!cancelled) { clearTimeout(loadingTimer); setStatus('error'); setMessage(String(error.message || error)) } })
+        // navigation; wait briefly for blob: (or an existing srcdoc) to avoid
+        // flashing an error during fast reloads or remounts.
+        const attachSrcdoc = (triesLeft = 10) => {
+          if (cancelled) return
+          const frames = host.current?.querySelectorAll('iframe') || []
+          const frame = frames[frames.length - 1]
+          if (frame?.srcdoc) return
+          if (frame?.src?.startsWith('blob:')) {
+            const source = new URL(frame.src)
+            fetch(source.href.split('#')[0]).then(response => {
+              if (!response.ok) throw new Error('Advanced Charts iframe document could not be loaded.')
+              return response.text()
+            }).then(html => {
+              if (cancelled || !frame.isConnected) return
+              const hash = JSON.stringify(source.hash).replaceAll('<', '\\u003c')
+              frame.srcdoc = html.replace(/<head[^>]*>/i, head => `${head}<script>location.hash=${hash};</script>`)
+            }).catch(error => { if (!cancelled) { clearTimeout(loadingTimer); setStatus('error'); setMessage(String(error.message || error)) } })
+            return
+          }
+          if (triesLeft > 0) { srcdocTimer = setTimeout(() => attachSrcdoc(triesLeft - 1), 25); return }
+          clearTimeout(loadingTimer); setStatus('error'); setMessage('Advanced Charts v23 iframe source is unavailable.')
+        }
+        attachSrcdoc()
       }
     }).catch(error => { if (!cancelled) { clearTimeout(loadingTimer); setStatus('error'); setMessage(String(error.message || error)) } })
     return () => {
-      cancelled = true; clearOrderHandles(); layoutSave?.dispose(); clearTimeout(loadingTimer); headerObserver?.disconnect(); cancelAnimationFrame(resizeFrame); cancelAnimationFrame(publishFrame); resizeFrame = 0; publishFrame = 0; nativeHeader?.ownerDocument.removeEventListener('keydown', saveShortcut, true); document.removeEventListener('keydown', saveShortcut, true); instance.current = null
+      cancelled = true; clearTimeout(h1FetchTimer); clearTimeout(srcdocTimer); clearOrderHandles(); layoutSave?.dispose(); clearTimeout(loadingTimer); headerObserver?.disconnect(); cancelAnimationFrame(resizeFrame); cancelAnimationFrame(publishFrame); resizeFrame = 0; publishFrame = 0; nativeHeader?.ownerDocument.removeEventListener('keydown', saveShortcut, true); document.removeEventListener('keydown', saveShortcut, true); instance.current = null
+      if (handleTimezoneChange) {
+        try { chart?.getTimezoneApi?.()?.onTimezoneChanged?.().unsubscribe(null, handleTimezoneChange) } catch { /* Widget teardown may already unsubscribe. */ }
+      }
       latest.current.onHeaderSlots?.(null)
       if (liveAdapter.current === adapter) liveAdapter.current = null
       adapter?.dispose(); historyReader?.dispose(); widget?.remove()
@@ -423,14 +693,26 @@ export default function TradingViewReplayChart(props) {
     const item = instance.current
     // Initial native history can be waiting for a newly selected timeframe before onChartReady.
     if (!item) { liveAdapter.current?.update(rows, seconds); return }
+    item.syncReplayClockDisplay?.()
     if (!(marketMode === 'live' ? item.adapter.update(rows, seconds) : item.adapter.update(rows, cutoff, props.stepTail))) { item.historyReader?.reset(); item.chart.resetData() }
-    item.chart.dataReady(() => { if (item === instance.current) item.refresh() })
+    item.refreshH1Coach?.()
+    item.chart.dataReady(() => {
+      if (item !== instance.current) return
+      item.refresh()
+      item.refreshH1Coach?.()
+      requestAnimationFrame(() => { if (item === instance.current) item.refreshH1Coach?.() })
+    })
   }, [rows, cutoff, props.stepTail, seconds])
   useEffect(() => {
     const item = instance.current
     if (marketMode === 'live' && item && item.adapter.supported.includes(props.preferredInterval) && item.chart.resolution() !== props.preferredInterval) item.chart.setResolution(props.preferredInterval)
   }, [props.preferredInterval, marketMode])
-  useEffect(() => { instance.current?.chart.getTimezoneApi().setTimezone(chartTimezone()) }, [timezone])
+  useEffect(() => {
+    const tzApi = instance.current?.chart?.getTimezoneApi?.()
+    const target = chartTimezone()
+    if (tzApi && tzApi.getTimezone?.()?.id !== target) tzApi.setTimezone(target)
+    setTimeout(() => instance.current?.syncReplayClockDisplay?.(), 0)
+  }, [timezone])
   useEffect(() => { instance.current?.refresh() }, [levels, orderEditable, props.orderCloseable, orderGeneration])
   useEffect(() => { if (closeTarget && closeTarget.generation !== orderGeneration && !closing) setCloseTarget(null) }, [orderGeneration, closeTarget, closing])
   useEffect(() => { instance.current?.importAnnotations() }, [drawings])

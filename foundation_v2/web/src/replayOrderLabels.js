@@ -11,6 +11,23 @@ export function orderPriceColor(kind, theme, selected = false, side = 'BUY') {
   return kind === 'entry' ? side === 'SELL' ? palette.orderSelectedPrice : palette.orderEntryPrice : selected ? palette.orderSelectedPrice : palette.orderProtectionPrice
 }
 
+export function formatRiskReward(ratio) {
+  if (!(ratio > 0) || !Number.isFinite(ratio)) return null
+  if (ratio < 0.01) return '<0.01R'
+  return `${ratio.toFixed(2).replace(/(\.\d)0$/, '$1')}R`
+}
+
+export function protectionRiskReward(levels, kind, price) {
+  if (!kind.startsWith('target') || !levels) return null
+  const entry = Number(levels.entry), stop = Number(levels.stop), target = Number(price)
+  if (!(entry > 0) || !(stop > 0) || !(target > 0)) return null
+  const buy = levels.side !== 'SELL'
+  const risk = buy ? entry - stop : stop - entry
+  const reward = buy ? target - entry : entry - target
+  if (!(risk > 0) || !(reward > 0)) return null
+  return reward / risk
+}
+
 export function protectionProfit(levels, price) {
   const quantity = Number(levels.quantity), contract = Number(levels.contractSize)
   const declaredRate = Number(levels.quoteToAccountRate)
@@ -36,13 +53,37 @@ export function orderLabel(levels, kind, price, theme, t) {
     const value = Number(profit)
     text += ` → ${value > 0 ? '+' : value < 0 ? '−' : ''}${levels.currency === 'USD' ? '$' : ''}${amountFormat.format(Math.abs(value))}${levels.currency === 'USD' ? '' : ` ${levels.currency}`}`
   }
+  const rr = !ghost && !compact ? formatRiskReward(protectionRiskReward(levels, kind, price)) : null
+  if (rr) text += ` · ${rr}`
   // A protection at Entry shares the small handle layout, but remains a real
   // saved protection. Keep its full details available without marking it unset.
   const borderColor = entry ? levels.side === 'SELL' ? palette.orderSellBorder : palette.primary : color
   return { text: compact ? name : text, detail: text, compact, ghost, color, borderColor, lineColor: entry && levels.side === 'BUY' ? palette.orderEntryPrice : borderColor, textColor: entry ? levels.side === 'SELL' ? palette.orderSellText : palette.orderBuyText : color }
 }
 
+export function canDragEntry(levels) {
+  return levels?.state === 'queued' && ['limit', 'stop'].includes(levels?.orderType)
+}
+
 export function protectionError(levels, kind, price) {
+  if (kind === 'entry') {
+    if (!canDragEntry(levels) || !(price > 0)) return 'Chỉ dời được giá vào lệnh chờ Limit/Stop.'
+    const buy = levels.side === 'BUY'
+    const quote = buy ? Number(levels.quoteAsk) : Number(levels.quoteBid)
+    const below = buy === (levels.orderType === 'limit')
+    if (quote > 0 && (below ? price >= quote : price <= quote)) {
+      return below ? 'Giá lệnh này phải thấp hơn giá thị trường hiện tại.' : 'Giá lệnh này phải cao hơn giá thị trường hiện tại.'
+    }
+    const stop = Number(levels.stop)
+    if (stop > 0 && (buy ? price <= stop : price >= stop)) {
+      return buy ? 'Giá vào lệnh BUY phải cao hơn Stop Loss.' : 'Giá vào lệnh SELL phải thấp hơn Stop Loss.'
+    }
+    const targets = levels.targets?.length ? levels.targets.map(item => Number(item.price)) : (Number(levels.target) > 0 ? [Number(levels.target)] : [])
+    if (targets.some(target => target > 0 && (buy ? price >= target : price <= target))) {
+      return buy ? 'Giá vào lệnh BUY phải thấp hơn Take Profit.' : 'Giá vào lệnh SELL phải cao hơn Take Profit.'
+    }
+    return ''
+  }
   const reference = Number(levels?.reference ?? levels?.entry)
   if (!(reference > 0) || !(price > 0)) return 'Giá TP/SL không hợp lệ.'
   const buy = levels.side === 'BUY'

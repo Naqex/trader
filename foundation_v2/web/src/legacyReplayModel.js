@@ -52,3 +52,54 @@ export function replayDelay(speed, lastDispatch, now) {
   const rate = Math.max(1, Math.min(16, Number(speed) || 1))
   return Math.max(0, 1000 / rate - Math.max(0, now - lastDispatch))
 }
+
+export function replayPlaybackPrefsKey(workspace) {
+  return `tw:replay:playback-prefs:v1:${workspace || 'default'}`
+}
+
+export function readReplayPlaybackPrefs(storage, workspace) {
+  try {
+    const raw = JSON.parse(storage?.getItem(replayPlaybackPrefsKey(workspace)) || 'null')
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { speed: '1', interval: null, sync: true, chartInterval: null }
+    const speedNum = Number(raw.speed)
+    const speed = Number.isFinite(speedNum) && speedNum >= 0.5 && speedNum <= 16 ? String(raw.speed) : '1'
+    const interval = typeof raw.interval === 'string' && REPLAY_INTERVALS.includes(raw.interval) ? raw.interval : null
+    const chartInterval = typeof raw.chartInterval === 'string' && raw.chartInterval.length > 0 && raw.chartInterval.length <= 16 ? raw.chartInterval : null
+    return { speed, interval, sync: typeof raw.sync === 'boolean' ? raw.sync : true, chartInterval }
+  } catch {
+    return { speed: '1', interval: null, sync: true, chartInterval: null }
+  }
+}
+
+export function nextLondonOpenUtc(cutoffSec) {
+  const base = Math.floor(Number(cutoffSec))
+  if (!Number.isFinite(base)) return null
+  const date = new Date(base * 1000)
+  const target = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 7, 0, 0))
+  if (target.getTime() / 1000 <= base) target.setUTCDate(target.getUTCDate() + 1)
+  while (target.getUTCDay() === 0 || target.getUTCDay() === 6) target.setUTCDate(target.getUTCDate() + 1)
+  return Math.floor(target.getTime() / 1000)
+}
+
+export function nextEuStepCount(cutoffSec, targetUtc, datasetSeconds) {
+  const base = Number(cutoffSec), target = Number(targetUtc), step = Number(datasetSeconds)
+  if (!Number.isFinite(base) || !Number.isFinite(target) || !(step > 0) || target <= base) return 0
+  let wallDelta = target - base
+  // Subtract ~48h weekend gap when jumping from Friday so a single batch does not overshoot Monday 07:00 UTC.
+  const startDay = new Date(base * 1000).getUTCDay()
+  if ((startDay === 5 && wallDelta > 24 * 3600) || (startDay === 6 && wallDelta > 12 * 3600)) {
+    wallDelta = Math.max(step, wallDelta - 48 * 3600)
+  }
+  return Math.max(1, Math.min(1000, Math.floor(wallDelta / step)))
+}
+
+export function writeReplayPlaybackPrefs(storage, workspace, patch) {
+  try {
+    const current = readReplayPlaybackPrefs(storage, workspace)
+    const next = { ...current, ...patch }
+    storage?.setItem(replayPlaybackPrefsKey(workspace), JSON.stringify(next))
+    return next
+  } catch {
+    return null
+  }
+}

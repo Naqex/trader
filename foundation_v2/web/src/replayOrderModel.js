@@ -88,6 +88,7 @@ export function orderLevels(replay, draft, scalperPreview = null, closeableRefer
   const targets = active?.take_profits?.map(target => ({ id:target.target_id, price:Number(target.price), quantity:target.quantity })) || []
   return { targets, ...Object.fromEntries(targets.map(target => [`target:${target.id}`,target.price])), entry, reference: finiteNumber(closeableReference) ?? entry, stop, target, ghostStop, ghostTarget, quantity: active?.quantity || draft.quantity, side, state: pendingOrder && !execution?.position && !execution?.pending_market_order ? 'submitting' : modified ? 'edit' : execution?.position ? 'position' : active ? 'queued' : 'draft',
     orderType: execution?.pending_market_order?.order_type || draft.orderType || 'market', floating: execution?.position ? execution.floating_pl : null, currency: costs?.account_ccy || spec?.account_ccy,
+    quoteAsk: finiteNumber(quotes?.ask), quoteBid: finiteNumber(quotes?.bid),
     originalQuantity: active?.original_quantity ?? active?.quantity, realizedPnl: active?.realized_pnl ?? '0',
     partialCloseSupported: replay?.execution_capabilities?.partial_close === true,
     quantityMin: spec?.quantity_min, quantityStep: spec?.quantity_step, assetClass: spec?.asset_class,
@@ -123,4 +124,42 @@ export function money(value, currency) {
   if (amount === null || !currency) return '-'
   if (currency === 'USD') return formatAmount(amount, ' USD')
   try { return new Intl.NumberFormat('vi-VN', { style: 'currency', currency, maximumFractionDigits: 2 }).format(amount) } catch { return '-' }
+}
+
+// Convert TradingView's long_position / short_position drawing into an order draft.
+// TV stores SL/TP distances in integer ticks (stopLevel / profitLevel) relative to points[0].price.
+export function positionSetupFromShape(shape, { tickSize, quotes, conditionalOrders = false } = {}) {
+  const name = shape?.name
+  if (name !== 'long_position' && name !== 'short_position') return null
+  const entryRaw = finiteNumber(shape?.points?.[0]?.price)
+  const stopTicks = finiteNumber(shape?.properties?.stopLevel)
+  const profitTicks = finiteNumber(shape?.properties?.profitLevel)
+  const tick = finiteNumber(tickSize)
+  if (!(entryRaw > 0) || !(tick > 0)) return null
+  const roundTick = value => Number((Math.round(value / tick) * tick).toFixed(8))
+  const side = name === 'long_position' ? 'BUY' : 'SELL'
+  const entry = roundTick(entryRaw)
+  const rawStop = stopTicks > 0 ? roundTick(entry + (side === 'BUY' ? -1 : 1) * stopTicks * tick) : null
+  const rawTake = profitTicks > 0 ? roundTick(entry + (side === 'BUY' ? 1 : -1) * profitTicks * tick) : null
+  const bid = finiteNumber(quotes?.bid), ask = finiteNumber(quotes?.ask)
+  const marketQuote = finiteNumber(side === 'BUY' ? ask : bid)
+  // The chart renders mid/close while Buy fills at Ask and Sell at Bid.
+  // Treat an entry placed inside [bid, ask] (e.g. snapped onto close) as Market.
+  const insideSpread = bid > 0 && ask > 0 && entry >= bid - tick * 0.5 && entry <= ask + tick * 0.5
+  let orderType = 'market'
+  if (conditionalOrders && marketQuote > 0 && !insideSpread && Math.abs(entry - marketQuote) > tick * 0.5) {
+    orderType = side === 'BUY' ? (entry < marketQuote ? 'limit' : 'stop') : (entry > marketQuote ? 'limit' : 'stop')
+  }
+  const reference = orderType === 'market' ? marketQuote : entry
+  const stopLoss = rawStop > 0 && (!(reference > 0) || (side === 'BUY' ? rawStop < reference : rawStop > reference)) ? String(rawStop) : ''
+  const takeProfit = rawTake > 0 && (!(reference > 0) || (side === 'BUY' ? rawTake > reference : rawTake < reference)) ? String(rawTake) : ''
+  return {
+    side,
+    orderType,
+    entryPrice: orderType === 'market' ? '' : String(entry),
+    stopLoss,
+    takeProfit,
+    source: name,
+    drawnEntry: entry,
+  }
 }

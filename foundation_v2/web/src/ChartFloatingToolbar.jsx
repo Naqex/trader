@@ -21,9 +21,11 @@ export default function ChartFloatingToolbar({ name, storageKey, initialPosition
   const drag = useRef(null)
   const constrainPosition = (node, position) => {
     const parent = viewport ? node.ownerDocument.documentElement : node.parentElement
-    const height = viewport ? node.ownerDocument.defaultView.innerHeight : parent.clientHeight
-    return clampToolbar(position, node.offsetWidth, node.offsetHeight, parent.clientWidth, height,
-      viewport ? 8 : parent.clientWidth < 760 ? compactMinimumY : 36,
+    const parentWidth = parent?.clientWidth || 0
+    const height = viewport ? node.ownerDocument.defaultView.innerHeight : parent?.clientHeight || 0
+    if (parentWidth <= 0 || height <= 0 || node.offsetWidth <= 0 || node.offsetHeight <= 0) return position
+    return clampToolbar(position, node.offsetWidth, node.offsetHeight, parentWidth, height,
+      viewport ? 8 : parentWidth < 760 ? compactMinimumY : 36,
       viewport ? 8 : insetLeft, viewport ? 8 : insetRight, viewport ? 8 : 28)
   }
   useEffect(() => {

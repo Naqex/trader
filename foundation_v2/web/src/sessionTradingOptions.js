@@ -15,6 +15,61 @@ export function assetSlippageUnit(asset) {
   return { unit, price, available: typeof price === 'string' && validAmount(price) && Number(price) > 0 }
 }
 
+const parseDecimalParts = value => {
+  const [whole, frac = ''] = value.split('.')
+  return { digits: BigInt(whole + frac), scale: frac.length }
+}
+
+const formatScaledDecimal = (digits, scale) => {
+  if (digits === 0n) return '0'
+  const raw = digits.toString()
+  if (scale <= 0) return raw + '0'.repeat(-scale)
+  const padded = raw.padStart(scale + 1, '0')
+  const whole = padded.slice(0, -scale)
+  const frac = padded.slice(-scale).replace(/0+$/, '')
+  return frac ? `${whole}.${frac}` : whole
+}
+
+const trimDecimal = value => {
+  if (!Number.isFinite(value)) return null
+  if (value === 0) return '0'
+  const fixed = value >= 1 ? value.toFixed(4) : value.toFixed(8)
+  return fixed.replace(/\.?0+$/, '')
+}
+
+// Show how raw price-unit spread translates to pips/ticks so users do not type
+// 0.6 expecting 0.6 pip on USD/JPY (which would store 60 pips).
+export function assetSpreadEquivalent(asset, spreadValue) {
+  const { unit, price, available } = assetSlippageUnit(asset)
+  if (!available || !validAmount(spreadValue)) return null
+  const amount = Number(spreadValue), step = Number(price)
+  if (!(step > 0) || !Number.isFinite(amount)) return null
+  const stepParts = parseDecimalParts(price)
+  const valueParts = parseDecimalParts(spreadValue)
+  const ratio = amount / step
+  const suspicious = unit === 'pip' && ratio >= 20
+  const suggestedPrice = suspicious
+    ? formatScaledDecimal(valueParts.digits * stepParts.digits, valueParts.scale + stepParts.scale)
+    : null
+  return { unit, step: price, value: trimDecimal(ratio), ratio, suspicious, suggestedPrice, typed: spreadValue }
+}
+
+export function assetQuoteCurrencyMismatch(asset) {
+  const spec = asset?.instrument_spec || asset?.replay_instrument_spec
+  const accountCcy = String(spec?.account_ccy || 'USD').trim().toUpperCase()
+  let quoteCcy = String(spec?.quote_ccy || '').trim().toUpperCase()
+  if (!quoteCcy && typeof asset?.instrument_id === 'string') {
+    const match = asset.instrument_id.trim().toUpperCase().match(/^[A-Z]{3}\/([A-Z]{3})$/)
+    if (match) quoteCcy = match[1]
+  }
+  if (!quoteCcy || !accountCcy || quoteCcy === accountCcy) return null
+  return { instrumentId: asset?.instrument_id || asset?.dataset_id || '', quoteCcy, accountCcy }
+}
+
+export function quoteCurrencyMismatches(assets) {
+  return (assets || []).map(assetQuoteCurrencyMismatch).filter(Boolean)
+}
+
 export function slippageGroups(assets, options) {
   const groups = new Map()
   for (const asset of assets) {

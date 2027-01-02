@@ -14,7 +14,7 @@ export function protectionNotice(previous, draft, tickSize, kind) {
 
 export function closeNotice(previous, next, operationId, symbol) {
   const status = previous.position ? next.position ? 'partial_closed' : 'closed' : 'cancelled'
-  const event = next.ledger?.findLast(event => ['manual_close', 'order_cancel'].includes(event.kind) && event.details?.command_operation_id === operationId)
+  const event = (next.ledger ?? next.recent_events)?.findLast(event => ['manual_close', 'order_cancel'].includes(event.kind) && event.details?.command_operation_id === operationId)
   // Older responses without a matching receipt may confirm the state change,
   // but cannot supply an execution price for the detailed notification.
   if (!event) return { kind: 'ok', text: status === 'closed' ? 'Đã đóng vị thế.' : status === 'partial_closed' ? 'Đã đóng một phần vị thế.' : 'Đã hủy lệnh chờ.' }

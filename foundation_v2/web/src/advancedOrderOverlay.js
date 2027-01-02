@@ -1,5 +1,5 @@
 import { nativeChartPalette } from './nativeChartPalette.js'
-import { orderLabel, orderPriceColor, protectionError, orderKinds } from './replayOrderLabels.js'
+import { canDragEntry, orderLabel, orderPriceColor, protectionError, orderKinds } from './replayOrderLabels.js'
 
 // Switching resolution briefly detaches the main series' price range. The
 // deprecated chart getter throws in that state; wait for the scale to return.
@@ -80,8 +80,8 @@ export function createAdvancedOrderOverlay({ getState, getPane, getLine, t }) {
       if (drag?.kind === kind) drag.right = right
     }
   }
-  const paintRow = (row, state, price, preview = false) => {
-    const levels = preview ? { ...state.levels, [row.kind]: price } : state.levels
+  const paintRow = (row, state, price, preview = false, previewLevels = null) => {
+    const levels = previewLevels || (preview ? { ...state.levels, [row.kind]: price } : state.levels)
     const label = orderLabel(levels, row.kind, price, state.theme, t)
     paintPriceColor(row.kind, state)
     row.element.dataset.ghost = String(label.ghost)
@@ -99,10 +99,26 @@ export function createAdvancedOrderOverlay({ getState, getPane, getLine, t }) {
     row.quantity.textContent = String(levels.targets?.find(target => `target:${target.id}` === row.kind)?.quantity ?? levels.quantity ?? '-')
     row.quantity.hidden = label.compact
     if (row.kind === 'entry') {
+      const draggable = canDragEntry(state.levels) && state.orderEditable
+      if (draggable) {
+        row.body.dataset.orderDrag = 'entry'
+        row.body.setAttribute('role', 'button')
+        row.body.tabIndex = 0
+        row.body.setAttribute('aria-label', t('Kéo giá vào lệnh chờ'))
+        row.body.dataset.tooltip = `${label.detail} · ${price} · ${t('Kéo để dời giá chờ · ↑ ↓ chỉnh giá')}`
+        row.body.style.cursor = 'grab'
+      } else {
+        delete row.body.dataset.orderDrag
+        delete row.body.dataset.tooltip
+        row.body.removeAttribute('role')
+        row.body.removeAttribute('tabindex')
+        row.body.removeAttribute('aria-label')
+        row.body.style.cursor = ''
+      }
+      if (row.grip) row.grip.hidden = !draggable
       row.quantity.disabled = !state.orderEditable || !state.onOrderEdit
       row.quantity.setAttribute('aria-label', t('Chỉnh sửa vị thế'))
-    }
-    if (row.kind !== 'entry') {
+    } else {
       const hint = t('Kéo để dời · ↑ ↓ chỉnh giá · Delete để bỏ')
       row.body.dataset.tooltip = label.ghost ? hint : `${label.detail} · ${price} · ${hint}`
     }
@@ -129,6 +145,15 @@ export function createAdvancedOrderOverlay({ getState, getPane, getLine, t }) {
     drag.paintedPrice = price
     const row = rows.get(drag.kind)
     paintRow(row, state, price, true)
+    if (drag.kind === 'stop' || drag.kind === 'entry') {
+      const previewLevels = { ...state.levels, [drag.kind]: price }
+      for (const otherRow of rows.values()) {
+        if (drag.kind === 'stop' && !otherRow.kind.startsWith('target')) continue
+        if (drag.kind === 'entry' && otherRow.kind === 'entry') continue
+        const otherPrice = priceOf(state.levels, otherRow.kind)
+        if (otherPrice > 0) paintRow(otherRow, state, otherPrice, false, previewLevels)
+      }
+    }
     setPrice(drag.kind, price)
     row.element.style.top = `${toY(drag.info, price)}px`
     row.element.dataset.invalid = String(Boolean(protectionError(state.levels, drag.kind, price)))
@@ -188,10 +213,13 @@ export function createAdvancedOrderOverlay({ getState, getPane, getLine, t }) {
     }, () => { pendingPrices.delete(gesture.kind); restoreLine(gesture.kind); sync() })
   }
   const begin = event => {
+    if (event.target.closest?.('.wm-order-marker-quantity, .wm-order-marker-close')) return
     const body = event.target.closest?.('[data-order-drag]')
     const state = getState()
     if (!body || !root?.contains(body) || event.button !== 0 || drag || !state.orderEditable) return
-    const kind = body.dataset.orderDrag, info = getPane(), value = priceOf(state.levels, kind)
+    const kind = body.dataset.orderDrag
+    if (kind === 'entry' && !canDragEntry(state.levels)) return
+    const info = getPane(), value = priceOf(state.levels, kind)
     if (!info || !(value > 0)) return
     claim(event)
     body.dataset.pointerFocus = 'true'
@@ -213,6 +241,7 @@ export function createAdvancedOrderOverlay({ getState, getPane, getLine, t }) {
     if (!['ArrowUp', 'ArrowDown', 'Delete', 'Backspace'].includes(event.key)) return
     claim(event)
     const kind = body.dataset.orderDrag
+    if (kind === 'entry' && (!canDragEntry(state.levels) || event.key === 'Delete' || event.key === 'Backspace')) return
     const price = event.key === 'Delete' || event.key === 'Backspace' ? null : snap(priceOf(state.levels, kind) + (event.key === 'ArrowUp' ? tick : -tick), tick)
     if (price !== null) {
       const error = protectionError(state.levels, kind, price)
@@ -232,16 +261,21 @@ export function createAdvancedOrderOverlay({ getState, getPane, getLine, t }) {
     const name = owner.createElement('span'), arrow = owner.createElement('span'), amount = owner.createElement('span')
     arrow.className = 'wm-order-marker-arrow'; arrow.textContent = ' → '
     text.append(name, arrow, amount)
+    let grip = null
     if (kind !== 'entry') {
       body.type = 'button'; body.dataset.orderDrag = kind
       body.addEventListener('blur', () => { delete body.dataset.pointerFocus })
       body.setAttribute('aria-label', kind === 'stop' ? 'Kéo Stop loss' : 'Kéo Take profit')
       body.dataset.tooltip = t('Kéo để dời · ↑ ↓ chỉnh giá · Delete để bỏ')
-      const grip = owner.createElement('span')
+      grip = owner.createElement('span')
       grip.className = 'wm-order-marker-grip'; grip.setAttribute('aria-hidden', 'true')
       body.append(grip)
     } else {
       element.setAttribute('aria-label', t('Giá vào lệnh'))
+      body.addEventListener('blur', () => { delete body.dataset.pointerFocus })
+      grip = owner.createElement('span')
+      grip.className = 'wm-order-marker-grip'; grip.setAttribute('aria-hidden', 'true'); grip.hidden = true
+      body.append(grip)
       quantity.type = 'button'; quantity.setAttribute('aria-label', t('Chỉnh sửa vị thế'))
       quantity.addEventListener('click', event => {
         claim(event)
@@ -250,13 +284,11 @@ export function createAdvancedOrderOverlay({ getState, getPane, getLine, t }) {
       })
     }
     body.append(text, quantity); element.append(body)
-    const row = { kind, element, body, text, name, arrow, amount, quantity }
-    if (kind !== 'entry') {
-      element.addEventListener('pointerenter', () => { row.hovered = true; paintPriceColor(kind) })
-      element.addEventListener('pointerleave', () => { row.hovered = false; paintPriceColor(kind) })
-      body.addEventListener('focus', () => { row.focused = !body.dataset.pointerFocus; paintPriceColor(kind) })
-      body.addEventListener('blur', () => { row.focused = false; paintPriceColor(kind) })
-    }
+    const row = { kind, element, body, text, name, arrow, amount, quantity, grip }
+    element.addEventListener('pointerenter', () => { row.hovered = true; paintPriceColor(kind) })
+    element.addEventListener('pointerleave', () => { row.hovered = false; paintPriceColor(kind) })
+    body.addEventListener('focus', () => { row.focused = !body.dataset.pointerFocus; paintPriceColor(kind) })
+    body.addEventListener('blur', () => { row.focused = false; paintPriceColor(kind) })
     if (kind === 'entry') {
       const close = owner.createElement('button')
       close.type = 'button'; close.className = 'wm-order-marker-close'; close.textContent = '×'

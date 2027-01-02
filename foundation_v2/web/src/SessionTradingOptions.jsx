@@ -2,7 +2,7 @@ import { currencyLabel } from './moneyFormat.js'
 import FxSelect from './FxSelect.jsx'
 import { useTestingLocale } from './testingLocale.jsx'
 import { categoryLabel, categoryOf } from './dataLibraryModel.js'
-import { assetTradingDefaults, slippageGroups, updateGroupSlippage, LEGACY_TRADING_OPTIONS_VERSION } from './sessionTradingOptions.js'
+import { assetSpreadEquivalent, assetTradingDefaults, quoteCurrencyMismatches, slippageGroups, updateGroupSlippage, LEGACY_TRADING_OPTIONS_VERSION } from './sessionTradingOptions.js'
 import './session-trading-options.css'
 
 const specFor = asset => asset.instrument_spec || asset.replay_instrument_spec
@@ -11,14 +11,20 @@ export default function SessionTradingOptions({ assets, value, onChange, disable
   const legacy = value.version === LEGACY_TRADING_OPTIONS_VERSION
   const settings = asset => value.assets[asset.dataset_id] || assetTradingDefaults()
   const update = (asset, field, next) => onChange({ ...value, assets:{ ...value.assets, [asset.dataset_id]:{ ...settings(asset), [field]:next } } })
-  const field = (asset, key, label) => <label><span>{t(label)}</span><input type="text" inputMode="decimal" aria-label={`${t(label)} · ${asset.instrument_id}`} aria-invalid={error ? true : undefined} aria-describedby={error ? `${id}-options-error` : undefined} value={settings(asset)[key]} disabled={disabled} onChange={event => update(asset,key,event.target.value)} /></label>
+  const field = (asset, key, label) => {
+    const spreadEq = key === 'spread_price' ? assetSpreadEquivalent(asset, settings(asset)[key]) : null
+    const unitName = spreadEq ? (language === 'en' && spreadEq.ratio !== 1 ? `${spreadEq.unit}s` : spreadEq.unit) : ''
+    return <label className="session-cost-field"><span>{t(label)}</span><input type="text" inputMode="decimal" aria-label={`${t(label)} · ${asset.instrument_id}`} aria-invalid={error ? true : undefined} aria-describedby={error ? `${id}-options-error` : undefined} value={settings(asset)[key]} disabled={disabled} onChange={event => update(asset,key,event.target.value)} />{spreadEq && <small className={spreadEq.suspicious ? 'session-cost-warning' : 'session-cost-equivalent'}>= {spreadEq.value} {unitName}{spreadEq.suspicious && spreadEq.suggestedPrice ? ` · ${t('Kiểm tra đơn vị: {typed} {unit} = {suggested}', { typed: spreadEq.typed, unit: spreadEq.unit, suggested: spreadEq.suggestedPrice })}` : ''}</small>}</label>
+  }
   const assetName = asset => <div className="session-option-asset"><strong>{asset.instrument_id}</strong><small>{t(categoryLabel(categoryOf({ ...asset, instrument_spec: specFor(asset) })))}</small></div>
+  const mismatches = quoteCurrencyMismatches(assets)
   return <section className="session-trading-options" aria-label={t('Tùy chọn giao dịch')}>
+    {mismatches.length > 0 && <p className="session-quote-warning" role="status">{t('Cảnh báo quy đổi PnL: {symbols} tính theo {quotes}, backend đang giả định tỷ giá 1:1 với {account} nên lãi/lỗ bị lệch. Nên chọn cặp định giá bằng {account} (vd: EUR/USD, GBP/USD, XAU/USD).', { symbols: mismatches.map(item => item.instrumentId).join(', '), quotes: [...new Set(mismatches.map(item => item.quoteCcy))].join(', '), account: [...new Set(mismatches.map(item => item.accountCcy))].join(', ') })}</p>}
     <section className="session-option-section session-cost-surface" data-option="costs">
       <header className="session-option-heading"><div><h3>{t('Spread và hoa hồng')}</h3><p>{t(value.costs_enabled ? 'Đặt chi phí riêng cho từng tài sản.' : 'Khớp giá gốc, không tính spread hoặc hoa hồng.')}</p></div><button type="button" role="switch" aria-label={t('Spread và hoa hồng')} aria-checked={value.costs_enabled} className="session-option-switch" disabled={disabled} onClick={() => onChange({ ...value, costs_enabled:!value.costs_enabled })}><span /></button></header>
       {!assets.length && value.costs_enabled && <p className="session-cost-empty">{t('Chọn tài sản trong Cơ bản để đặt phí.')}</p>}
       {assets.length > 0 && value.costs_enabled && <div className="session-asset-options session-cost-table">
-        <div className="session-cost-columns" aria-hidden="true"><span /><span>Spread</span><span>{t('Hoa hồng')}</span><span>{t('Thu phí')}</span></div>
+        <div className="session-cost-columns" aria-hidden="true"><span /><span>{t('Spread (giá)')}</span><span>{t('Hoa hồng')}</span><span>{t('Thu phí')}</span></div>
         {assets.map(asset => <fieldset className="session-cost-grid" key={asset.dataset_id}><legend>{asset.instrument_id}</legend>
           <div>{assetName(asset)}<small className="session-cost-unit">{t('Đơn vị giá')} · {currencyLabel(specFor(asset)?.account_ccy || 'USD')}/{['fx','forex'].includes(specFor(asset)?.asset_class) ? 'lot' : t('đơn vị')}</small></div>
           {field(asset,'spread_price','Spread · đơn vị giá')}

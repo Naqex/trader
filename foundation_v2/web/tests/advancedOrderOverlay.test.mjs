@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { orderScale, orderMarkerColumns, readOrderPriceScale } from '../src/advancedOrderOverlay.js'
-import { orderLabel, orderPriceColor, protectionError, protectionProfit } from '../src/replayOrderLabels.js'
+import { canDragEntry, formatRiskReward, orderLabel, orderPriceColor, protectionError, protectionProfit, protectionRiskReward } from '../src/replayOrderLabels.js'
 import { orderLevels } from '../src/replayOrderModel.js'
 
 const levels = { entry: 1.1, reference: 1.101, side: 'BUY', quantity: '.12', contractSize: 100000, quoteCurrency: 'USD', currency: 'USD', state: 'position', floating: '-3.12', stop: 1.09, target: 1.12 }
@@ -43,7 +43,7 @@ test('equal and nearby prices separate horizontally while distant levels share t
   ], 'TP and SL at the same price touch; Entry keeps its separate gap')
 })
 test('protection labels use account currency, direction and actual quantity; unknown FX conversion stays unknown', () => {
-  assert.equal(orderLabel(levels, 'target', 1.12, 'dark', s => s).text, 'TP → +$240.00')
+  assert.equal(orderLabel(levels, 'target', 1.12, 'dark', s => s).text, 'TP → +$240.00 · 2.0R')
   assert.equal(orderLabel(levels, 'entry', 1.1, 'dark', s => s).text, 'BUY → −$3.12')
   assert.equal(orderLabel(levels, 'entry', 1.1, 'dark', s => s).textColor, '#FF603B', 'Buy uses orange text independently of its white entry line')
   assert.equal(orderLabel({ ...levels, side: 'SELL', floating: '3.12' }, 'entry', 1.1, 'dark', s => s).textColor, '#FF603B', 'Both sides use orange text independently of their line colors')
@@ -67,7 +67,7 @@ test('Entry-price protections use compact handles without losing saved state or 
     assert.match(label.detail, / → \$0.00$/)
     const moved = orderLabel(atEntry, kind, levels.entry + .00001, 'dark', s => s)
     assert.equal(moved.compact, false)
-    assert.match(moved.text, / → [−+]\$0.12$/)
+    assert.match(moved.text, / → [−+]\$0.12(?: · (?:<0\.01R|\d+\.\d+R))?$/)
     const tiny = orderLabel(atEntry, kind, levels.entry + .00000001, 'dark', s => s)
     assert.equal(tiny.compact, false, 'Rounding to 0.00 must not turn a distinct price into a compact handle')
   }
@@ -109,4 +109,33 @@ test('accepted partial targets expose separate marker identities and per-slice p
   assert.match(label.text,/TP2.*\$4.00/)
   assert.equal(label.ghost,false)
   assert.match(protectionError(levels,'target:b',1.1005),/gần đến xa/)
+})
+
+test('protection RR formats cleanly and disappears when stop is missing or at/beyond entry', () => {
+  assert.equal(formatRiskReward(2), '2.0R')
+  assert.equal(formatRiskReward(1.5), '1.5R')
+  assert.equal(formatRiskReward(2.35), '2.35R')
+  assert.equal(formatRiskReward(0.005), '<0.01R')
+  assert.ok(Math.abs(protectionRiskReward(levels, 'target', 1.115) - 1.5) < 1e-12)
+  assert.equal(formatRiskReward(protectionRiskReward(levels, 'target', 1.115)), '1.5R')
+  assert.equal(protectionRiskReward({ ...levels, stop: null }, 'target', 1.12), null)
+  assert.equal(protectionRiskReward({ ...levels, stop: 1.1 }, 'target', 1.12), null)
+  assert.equal(protectionRiskReward({ ...levels, stop: 1.102 }, 'target', 1.12), null)
+  assert.equal(orderLabel({ ...levels, currency: 'EUR' }, 'target', 1.12, 'dark', s => s).text, 'TP · 2.0R')
+})
+
+test('pending Limit/Stop entries are draggable with side and bracket validation while filled positions stay locked', () => {
+  const queuedBuyLimit = { ...levels, state: 'queued', orderType: 'limit', entry: 1.095, quoteAsk: 1.100, quoteBid: 1.099, stop: 1.090, target: 1.110 }
+  assert.equal(canDragEntry(queuedBuyLimit), true)
+  assert.equal(canDragEntry({ ...queuedBuyLimit, orderType: 'stop' }), true)
+  assert.equal(canDragEntry({ ...queuedBuyLimit, orderType: 'market' }), false)
+  assert.equal(canDragEntry(levels), false)
+  assert.equal(protectionError(queuedBuyLimit, 'entry', 1.097), '')
+  assert.notEqual(protectionError(queuedBuyLimit, 'entry', 1.101), '')
+  assert.notEqual(protectionError(queuedBuyLimit, 'entry', 1.089), '')
+  assert.notEqual(protectionError(queuedBuyLimit, 'entry', 1.111), '')
+  assert.notEqual(protectionError(levels, 'entry', 1.101), '')
+  const queuedSellStop = { ...queuedBuyLimit, side: 'SELL', orderType: 'stop', entry: 1.095, stop: 1.105, target: 1.085 }
+  assert.equal(protectionError(queuedSellStop, 'entry', 1.092), '')
+  assert.notEqual(protectionError(queuedSellStop, 'entry', 1.100), '')
 })

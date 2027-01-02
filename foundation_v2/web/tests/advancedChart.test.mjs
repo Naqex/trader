@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createAdvancedReplayDatafeed, replayBars, replayResolution } from '../src/advancedReplayDatafeed.js'
-import { readChartSnapshot, writeChartSnapshot } from '../src/advancedChartStorage.js'
+import { advancedChartSettingsKey, createAdvancedChartSettingsAdapter, readChartSnapshot, shouldResetChartOnRewind, writeChartSnapshot } from '../src/advancedChartStorage.js'
+import { nextEuStepCount, nextLondonOpenUtc, readReplayPlaybackPrefs, writeReplayPlaybackPrefs } from '../src/legacyReplayModel.js'
+import { collectSessionLabelMarks, isIntradayResolution, tradingSessionBandIndex } from '../src/tradingSessionsIndicator.js'
 
 const rows = Array.from({ length: 12 }, (_, index) => ({ timestamp: 1704067200 + index * 60, open: 1 + index / 100, high: 1.1 + index / 100, low: .9 + index / 100, close: 1.01 + index / 100, volume: index + 1 }))
 const adapter = (prefix = rows.slice(0, 6)) => createAdvancedReplayDatafeed({ symbol: 'EURUSD', seconds: 60, tickSize: .00001, rows: prefix, cutoff: prefix.at(-1).timestamp })
@@ -122,4 +124,144 @@ test('saved drawings/layouts stay scoped and snapshots from later cutoffs cannot
   assert.equal(readChartSnapshot(storage, 'session-b', 100), undefined)
   writeChartSnapshot(storage, 'session-a', 60, { drawing: 'revised' })
   assert.deepEqual(readChartSnapshot(storage, 'session-a', 60), { drawing: 'revised' })
+
+  const line = { id: 'd1', type: 'LineToolTrendLine', points: [{ time_t: 50, price: 1.2 }], state: { text: 'a' } }
+  const layoutWithLine = (zoom, extra = []) => ({ charts: [{ panes: [{ sources: [{ type: 'MainSeries', state: { zoom } }, { type: 'Study', id: 's1' }, line, ...extra] }] }] })
+  writeChartSnapshot(storage, 'session-c', 60, layoutWithLine(1))
+  writeChartSnapshot(storage, 'session-c', 90, layoutWithLine(2))
+  assert.equal(shouldResetChartOnRewind(storage, 'session-c', 90, 60), false)
+  writeChartSnapshot(storage, 'session-c', 120, layoutWithLine(3, [{ id: 'd2', type: 'LineToolRectangle', points: [], state: {} }]))
+  assert.equal(shouldResetChartOnRewind(storage, 'session-c', 120, 90), true)
+  assert.equal(shouldResetChartOnRewind(storage, 'session-c', 60, 50), true)
+  assert.equal(shouldResetChartOnRewind(storage, 'session-empty', 90, 60), false)
+})
+
+test('workspace settings adapter persists favorites and toolbar positions while filtering out session-only keys', () => {
+  const map = new Map(), storage = { getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, value) }
+  const key = advancedChartSettingsKey('tenant-a')
+  const first = createAdvancedChartSettingsAdapter(storage, key)
+  first.setValue('chart.favoriteDrawings', '["LineToolTrendLine","LineToolRectangle"]')
+  first.setValue('chart.favoriteDrawingsPosition', '{"left":120,"top":80}')
+  first.setValue('IntervalWidget.quicks', '["1","5","60","1D"]')
+  first.setValue('ChartFavoriteDrawingToolbarWidget.visible', 'true')
+  first.setValue('chart.properties', '{"symbol":"LEAK"}')
+  first.setValue('trading.chart.proterty', 'ignored')
+  const second = createAdvancedChartSettingsAdapter(storage, key)
+  assert.deepEqual(second.initialSettings, {
+    'chart.favoriteDrawings': '["LineToolTrendLine","LineToolRectangle"]',
+    'chart.favoriteDrawingsPosition': '{"left":120,"top":80}',
+    'IntervalWidget.quicks': '["1","5","60","1D"]',
+    'ChartFavoriteDrawingToolbarWidget.visible': 'true',
+  })
+  second.removeValue('IntervalWidget.quicks')
+  assert.equal(createAdvancedChartSettingsAdapter(storage, key).initialSettings['IntervalWidget.quicks'], undefined)
+  storage.setItem(key, '{bad json')
+  assert.deepEqual(createAdvancedChartSettingsAdapter(storage, key).initialSettings, {})
+})
+
+test('replay playback preferences persist speed, interval, sync and chartInterval with safe validation', () => {
+  const map = new Map(), storage = { getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, value) }
+  assert.deepEqual(readReplayPlaybackPrefs(storage, 'tenant-a'), { speed: '1', interval: null, sync: true, chartInterval: null })
+  writeReplayPlaybackPrefs(storage, 'tenant-a', { speed: '4', interval: '60', sync: false, chartInterval: '15' })
+  assert.deepEqual(readReplayPlaybackPrefs(storage, 'tenant-a'), { speed: '4', interval: '60', sync: false, chartInterval: '15' })
+  writeReplayPlaybackPrefs(storage, 'tenant-a', { speed: '999', interval: 'INVALID' })
+  assert.deepEqual(readReplayPlaybackPrefs(storage, 'tenant-a'), { speed: '1', interval: null, sync: false, chartInterval: '15' })
+})
+
+test('firstDataRequest ignores to===cutoff so boundary candles are never dropped across timeframes, and getServerTime reports replay cutoff', async () => {
+  const seenPeriods = []
+  const cutoff = rows[5].timestamp
+  const item = createAdvancedReplayDatafeed({
+    symbol: 'EURUSD', seconds: 60, tickSize: 0.00001, rows: rows.slice(0, 6), cutoff,
+    readHistory: async (_resolution, period) => {
+      seenPeriods.push(period)
+      const bars = replayBars(rows, cutoff, 60)
+      return period.to == null ? bars : bars.filter(bar => bar.time < period.to * 1000)
+    },
+  })
+  const serverTime = await new Promise(resolve => item.datafeed.getServerTime(resolve))
+  assert.equal(serverTime, cutoff)
+  const initial = await getBars(item.datafeed, { from: rows[0].timestamp, to: cutoff, countBack: 6, firstDataRequest: true }, '1')
+  assert.equal(seenPeriods[0].to, undefined)
+  assert.equal(initial.bars.at(-1).time, cutoff * 1000)
+  const older = await getBars(item.datafeed, { from: rows[0].timestamp, to: cutoff, countBack: 6, firstDataRequest: false }, '1')
+  assert.equal(older.bars.at(-1).time, rows[4].timestamp * 1000)
+  item.dispose()
+})
+
+test('nextLondonOpenUtc and nextEuStepCount skip weekends and stay within the 1000-bar step cap', () => {
+  const thurs1445Vn = Date.parse('2014-11-20T07:45:00Z') / 1000
+  const fri1400Vn = Date.parse('2014-11-21T07:00:00Z') / 1000
+  assert.equal(nextLondonOpenUtc(thurs1445Vn), fri1400Vn)
+  assert.equal(nextEuStepCount(thurs1445Vn, fri1400Vn, 60), 1000)
+  const fri1500Vn = Date.parse('2014-11-21T08:00:00Z') / 1000
+  const mon1400Vn = Date.parse('2014-11-24T07:00:00Z') / 1000
+  assert.equal(nextLondonOpenUtc(fri1500Vn), mon1400Vn)
+  assert.equal(nextEuStepCount(fri1500Vn, mon1400Vn, 60), 1000)
+  const thu0900Vn = Date.parse('2014-11-20T02:00:00Z') / 1000
+  const thu1400Vn = Date.parse('2014-11-20T07:00:00Z') / 1000
+  assert.equal(nextLondonOpenUtc(thu0900Vn), thu1400Vn)
+  assert.equal(nextEuStepCount(thu0900Vn, thu1400Vn, 60), 300)
+})
+
+test('trading sessions indicator maps fixed UTC hours to VN bands, drops break label, and adapts to zoom width', () => {
+  const utcHour = (day, h) => Date.UTC(2014, 10, day, h, 0, 0)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 0)), 0)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 6)), 0)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 7)), 1)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 12)), 1)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 13)), 2)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 15)), 2)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 16)), 3)
+  assert.equal(tradingSessionBandIndex(utcHour(5, 21)), 3)
+  assert.ok(Number.isNaN(tradingSessionBandIndex(utcHour(5, 22))))
+  assert.ok(Number.isNaN(tradingSessionBandIndex(utcHour(5, 7), { showLondon: false })))
+  assert.equal(isIntradayResolution('15'), true)
+  assert.equal(isIntradayResolution('60'), true)
+  assert.equal(isIntradayResolution('1D'), false)
+  assert.equal(isIntradayResolution('W'), false)
+
+  // Zoomed in: full labels, daily break (22:00 UTC / 05:00 VN) unlabeled.
+  const wide = [
+    { x: 0, timeMs: utcHour(5, 21) },
+    { x: 40, timeMs: utcHour(5, 22) },
+    { x: 100, timeMs: utcHour(6, 0) },
+    { x: 240, timeMs: utcHour(6, 7) },
+    { x: 360, timeMs: utcHour(6, 13) },
+    { x: 450, timeMs: utcHour(6, 16) },
+    { x: 560, timeMs: utcHour(6, 22) },
+  ]
+  assert.deepEqual(collectSessionLabelMarks(wide, {}, 600).map(m => [m.x, m.text]), [
+    [100, 'Á 07h'],
+    [240, 'Âu 14h'],
+    [360, 'Âu–Mỹ 20h'],
+    [450, 'Mỹ 23h'],
+  ])
+
+  // Medium zoom: labels step down cleanly to fit inside each band without overlapping.
+  const medium = [
+    { x: 0, timeMs: utcHour(5, 22) },
+    { x: 40, timeMs: utcHour(6, 0) },
+    { x: 80, timeMs: utcHour(6, 7) },
+    { x: 120, timeMs: utcHour(6, 13) },
+    { x: 150, timeMs: utcHour(6, 16) },
+    { x: 190, timeMs: utcHour(6, 22) },
+  ]
+  assert.deepEqual(collectSessionLabelMarks(medium, {}, 240).map(m => [m.x, m.text]), [
+    [40, 'Á'],
+    [80, 'Âu'],
+    [120, 'ÂM'],
+    [150, 'Mỹ'],
+  ])
+
+  // Far zoom: bands too narrow (< 24-32px) hide text cleanly so only color bands remain.
+  const far = [
+    { x: 0, timeMs: utcHour(5, 22) },
+    { x: 10, timeMs: utcHour(6, 0) },
+    { x: 24, timeMs: utcHour(6, 7) },
+    { x: 36, timeMs: utcHour(6, 13) },
+    { x: 44, timeMs: utcHour(6, 16) },
+    { x: 56, timeMs: utcHour(6, 22) },
+  ]
+  assert.deepEqual(collectSessionLabelMarks(far, {}, 120), [])
 })
